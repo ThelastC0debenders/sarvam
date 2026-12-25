@@ -1,0 +1,193 @@
+import { useCallback, useEffect, useState } from 'react'
+
+import { clarifyCue, completeSession, nextCue, repeatCue, startNavigation } from '../api/client.js'
+import { isPipelineRunning, LANGUAGES } from '../utils/languages.js'
+import { cancelSpeech, speak } from '../utils/speech.js'
+
+const WAVE_BARS = [0, 0.15, 0.3, 0.1, 0.4, 0.2, 0.35, 0.05, 0.25]
+
+function Waveform({ active }) {
+  return (
+    <div className="flex h-12 items-center justify-center gap-1.5" aria-hidden="true">
+      {WAVE_BARS.map((delay, index) => (
+        <span
+          key={index}
+          style={{ animationDelay: `${delay}s` }}
+          className={`h-full w-1.5 origin-center rounded-full ${
+            active ? 'animate-wave bg-white' : 'scale-y-[0.12] bg-neutral-600'
+          }`}
+        />
+      ))}
+    </div>
+  )
+}
+
+function Message({ title, detail, action, onAction }) {
+  return (
+    <section className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center gap-4 rounded-[2rem] border border-black bg-black p-6 text-white text-center">
+      <h2 className="text-3xl font-bold">{title}</h2>
+      <p className="text-lg text-neutral-300">{detail}</p>
+      {action && (
+        <button
+          type="button"
+          onClick={onAction}
+          className="mt-4 min-h-24 w-full rounded-2xl bg-white text-2xl font-extrabold text-black active:bg-neutral-300"
+        >
+          {action}
+        </button>
+      )}
+    </section>
+  )
+}
+
+export default function RiderEarbudMode({ session, run, applySession, goTo }) {
+  const [speaking, setSpeaking] = useState(false)
+  const [notice, setNotice] = useState(null)
+  const [pending, setPending] = useState(null)
+
+  const navigating = session?.status === 'NAVIGATING'
+  const cue = session?.cues[session.current_cue_index]
+  const { text, english_text: englishText, language } = cue ?? {}
+
+  const playCue = useCallback(() => {
+    setSpeaking(false)
+    speak({
+      text,
+      englishText,
+      language,
+      onStart: () => setSpeaking(true),
+      onEnd: () => setSpeaking(false),
+      onNotice: setNotice,
+    })
+  }, [text, englishText, language])
+
+  // Auto-play whenever the step or its wording changes (a clarified cue has new text).
+  useEffect(() => {
+    if (!navigating || !cue?.id) return undefined
+    playCue()
+    return () => {
+      cancelSpeech()
+      setSpeaking(false)
+    }
+  }, [navigating, cue?.id, playCue])
+
+  async function act(name, action) {
+    setPending(name)
+    const updated = await run(() => action(session.id))
+    if (updated) applySession(updated)
+    setPending(null)
+  }
+
+  if (!session) {
+    return (
+      <Message
+        title="No delivery yet"
+        detail="Pick a delivery from dispatch to hear its cues."
+        action="GO TO DISPATCH"
+        onAction={() => goTo('dispatch')}
+      />
+    )
+  }
+  if (session.status === 'COMPLETED') {
+    return (
+      <Message
+        title="Delivered"
+        detail={`${session.order_id} is complete.`}
+        action="NEXT DELIVERY"
+        onAction={() => goTo('dispatch')}
+      />
+    )
+  }
+  if (isPipelineRunning(session.status)) {
+    return <Message title="Getting directions" detail={`Talking to ${session.customer_name}.`} />
+  }
+  if (session.status === 'CREATED') {
+    return (
+      <Message
+        title="No cues yet"
+        detail={`${session.customer_name} has not been called.`}
+        action="CALL CUSTOMER"
+        onAction={() => goTo('call')}
+      />
+    )
+  }
+  if (session.status === 'READY_FOR_RIDER') {
+    return (
+      <Message
+        title="Ready to ride"
+        detail={`${session.cues.length} cues in ${LANGUAGES[session.rider_language]}`}
+        action={pending ? 'STARTING' : 'START'}
+        onAction={() => !pending && act('start', startNavigation)}
+      />
+    )
+  }
+
+  const isLast = session.current_cue_index === session.cues.length - 1
+  const button =
+    'min-h-24 rounded-2xl px-2 text-xl font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-40'
+
+  return (
+    <section className="mx-auto flex min-h-[80vh] max-w-md flex-col rounded-[2rem] border border-black bg-black p-5 text-white">
+      <p className="text-center text-3xl font-bold tabular-nums text-neutral-300">
+        {session.current_cue_index + 1}/{session.cues.length}
+      </p>
+
+      <div className="flex flex-1 items-center justify-center py-6" aria-live="assertive">
+        <p
+          key={`${cue.id}-${cue.text}`}
+          lang={cue.language}
+          className="animate-rise text-center text-5xl font-extrabold leading-tight [overflow-wrap:anywhere]"
+        >
+          {cue.text}
+        </p>
+      </div>
+
+      <Waveform active={speaking} />
+      <p className="mb-4 mt-2 min-h-5 text-center text-sm text-neutral-300" role="status">
+        {pending === 'clarify' && 'Calling the customer'}
+        {pending !== 'clarify' &&
+          notice === 'english' &&
+          `No ${LANGUAGES[cue.language]} voice on this device, speaking English`}
+        {pending !== 'clarify' && notice === 'silent' && 'This device cannot play speech'}
+      </p>
+
+      <div className="grid grid-cols-2 gap-3">
+        <button
+          type="button"
+          disabled={isLast || Boolean(pending)}
+          onClick={() => act('next', nextCue)}
+          className={`${button} bg-white text-black active:bg-neutral-300`}
+        >
+          {isLast ? 'LAST CUE' : 'NEXT CUE'}
+        </button>
+        <button
+          type="button"
+          disabled={Boolean(pending)}
+          onClick={() => {
+            playCue()
+            act('repeat', repeatCue)
+          }}
+          className={`${button} bg-neutral-800 text-white active:bg-neutral-700`}
+        >
+          REPEAT
+        </button>
+        <button
+          type="button"
+          disabled={Boolean(pending)}
+          onClick={() => act('clarify', clarifyCue)}
+          className={`${button} bg-neutral-800 text-white active:bg-neutral-700`}
+        >
+          NEED HELP
+        </button>
+        <button
+          type="button"
+          disabled={Boolean(pending)}
+          onClick={() => act('complete', completeSession)}
+          className={`${button} border-2 border-white text-white active:bg-neutral-800`}
+        >
+          MARK DELIVERED
+        </button>
+      </div>
+    </section>
+  )
+}
