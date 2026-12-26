@@ -8,6 +8,7 @@ import db
 from config import settings
 from routes.sessions import router
 from services import orchestrator
+from services.sarvam import SarvamError
 
 SESSION_NOT_FOUND_CODE = 4404
 
@@ -38,9 +39,9 @@ async def invalid_transition(_: Request, error: Exception) -> JSONResponse:
     return JSONResponse({"detail": str(error)}, status_code=409)
 
 
-@app.exception_handler(NotImplementedError)
-async def adapter_not_implemented(_: Request, error: Exception) -> JSONResponse:
-    return JSONResponse({"detail": str(error)}, status_code=501)
+@app.exception_handler(SarvamError)
+async def sarvam_error(_: Request, error: Exception) -> JSONResponse:
+    return JSONResponse({"detail": str(error)}, status_code=502)
 
 
 @app.get("/health")

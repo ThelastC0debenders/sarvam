@@ -9,7 +9,9 @@ export const LANGUAGES = {
 
 export const STATUS_LABELS = {
   CREATED: 'Created',
-  CALLING_CUSTOMER: 'Calling customer',
+  CALLING_CUSTOMER: 'Collecting directions',
+  NEEDS_CLARIFICATION: 'Needs clarification',
+  AWAITING_CONFIRMATION: 'Review directions',
   EXTRACTING_LANDMARKS: 'Extracting landmarks',
   TRANSLATING_CUES: 'Translating cues',
   READY_FOR_RIDER: 'Ready for rider',
@@ -19,3 +21,5 @@ export const STATUS_LABELS = {
 
 export const isPipelineRunning = (status) =>
   ['CALLING_CUSTOMER', 'EXTRACTING_LANDMARKS', 'TRANSLATING_CUES'].includes(status)
+
+export const isDraft = status => ['NEEDS_CLARIFICATION', 'AWAITING_CONFIRMATION'].includes(status)

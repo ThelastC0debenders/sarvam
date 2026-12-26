@@ -9,7 +9,16 @@ from typing import Any
 from fastapi import WebSocket
 
 import db
-from models import Language, PipelineStage, SessionDetail, SessionStatus
+from config import settings
+from services.sarvam import SarvamError
+from models import (
+    ExtractionResult,
+    LANDMARK_COUNT,
+    Language,
+    PipelineStage,
+    SessionDetail,
+    SessionStatus,
+)
 from services.llm import clarify_cue, extract_landmarks
 from services.stt import transcribe_audio
 from services.translate import translate_cues
@@ -18,11 +27,8 @@ from services.voice_agent import initiate_outbound_call
 
 logger = logging.getLogger(__name__)
 
-CALLABLE_STATES = {
-    SessionStatus.CREATED,
-    SessionStatus.READY_FOR_RIDER,
-    SessionStatus.NAVIGATING,
-}
+DRAFT_STATES = {SessionStatus.NEEDS_CLARIFICATION, SessionStatus.AWAITING_CONFIRMATION}
+CALLABLE_STATES = DRAFT_STATES | {SessionStatus.CREATED, SessionStatus.READY_FOR_RIDER}
 RIDER_STATES = {SessionStatus.READY_FOR_RIDER, SessionStatus.NAVIGATING}
 
 
@@ -101,6 +107,18 @@ class StageTracker:
         await broadcast(self.session_id)
 
 
+def restore(session: dict[str, Any], tracker: StageTracker, error: Exception) -> None:
+    # Never send provider headers, source audio, or internal exceptions to the browser.
+    reason = str(error) if isinstance(error, SarvamError) else "Processing failed. Please retry."
+    db.update_session(
+        session["id"],
+        status=session["status"],
+        pipeline_stage=session["pipeline_stage"],
+        trace=session["trace"],
+    )
+    db.log_event(session["id"], "PIPELINE_FAILED", {"stage": tracker.stage, "error": reason})
+
+
 async def run_pipeline(
     session_id: str,
     transcript: str | None = None,
@@ -108,70 +126,132 @@ async def run_pipeline(
     filename: str = "",
     customer_language: Language | None = None,
     rider_language: Language | None = None,
+    reply_to: int | None = None,
 ) -> dict[str, Any]:
-    """Call the customer and turn their directions into spoken cues for the rider."""
+    """Collect typed or recorded directions. This endpoint never dials a phone."""
     session = load(session_id)
     if session["status"] not in CALLABLE_STATES:
-        raise InvalidTransition(f"Cannot call the customer while the session is {session['status']}")
+        raise InvalidTransition(f"Cannot replace directions while {session['status']}")
+    if reply_to is not None and (
+        session["revision"] != reply_to or session["status"] not in DRAFT_STATES
+    ):
+        raise InvalidTransition("Those directions have changed. Review the current draft.")
 
     customer_language = Language(customer_language or session["customer_language"])
     rider_language = Language(rider_language or session["rider_language"])
     tracker = StageTracker(session_id)
     try:
-        # No await between the status check above and start()'s write, so a second
-        # concurrent request always sees CALLING_CUSTOMER and is rejected.
         await tracker.start(PipelineStage.CALLING, SessionStatus.CALLING_CUSTOMER)
-        call = await initiate_outbound_call(
-            session["customer_phone"], session["customer_name"], customer_language
-        )
-        if call.status != "completed":
-            raise RuntimeError(f"Customer call ended with status {call.status}")
-        await tracker.finish(call.model_dump(mode="json"))
+        seconds = 0
+        if settings.use_mock_sarvam:
+            call = await initiate_outbound_call(
+                session["customer_phone"], session["customer_name"], customer_language
+            )
+            seconds = call.duration_seconds
+            await tracker.finish(call.model_dump(mode="json"))
+        else:
+            await tracker.finish({"source": "recording" if audio else "text"}, "skipped")
 
         await tracker.start(PipelineStage.STT, SessionStatus.CALLING_CUSTOMER)
         if audio is not None:
             speech = await transcribe_audio(audio, filename, customer_language)
             transcript = speech.transcript
-            await tracker.finish(speech.model_dump(mode="json") | {"filename": filename})
+            await tracker.finish(speech.model_dump(mode="json"))
         else:
-            await tracker.finish(
-                {"transcript": transcript, "note": "Typed transcript, STT not needed"}, "skipped"
-            )
+            await tracker.finish({"transcript": transcript}, "skipped")
+        if reply_to is not None:
+            transcript = f"{session['transcript']}\n{transcript}"
+        if not transcript or len(transcript) > 4000:
+            raise InvalidTransition("Please provide a fresh description under 4000 characters.")
 
         await tracker.start(PipelineStage.LANDMARK_EXTRACTION, SessionStatus.EXTRACTING_LANDMARKS)
-        extraction = await extract_landmarks(transcript)
+        extraction = await extract_landmarks(transcript, customer_language)
         await tracker.finish(extraction.model_dump(mode="json"))
+        if extraction.fallback_needed or not settings.use_mock_sarvam:
+            status = (
+                SessionStatus.NEEDS_CLARIFICATION
+                if extraction.fallback_needed
+                else SessionStatus.AWAITING_CONFIRMATION
+            )
+            db.replace_cues(session_id, [], [], [])
+            db.update_session(
+                session_id,
+                status=status,
+                transcript=transcript,
+                trace=tracker.trace,
+                customer_language=customer_language,
+                rider_language=rider_language,
+                confidence=extraction.confidence,
+                fallback_needed=extraction.fallback_needed,
+                fallback_reason=extraction.fallback_reason,
+                current_cue_index=0,
+            )
+            return await broadcast(session_id)
 
-        await tracker.start(PipelineStage.TRANSLATION, SessionStatus.TRANSLATING_CUES)
-        translation = await translate_cues(
-            [landmark.cue for landmark in extraction.landmarks], rider_language
+        return await publish(
+            session, tracker, extraction, transcript, customer_language, rider_language, seconds
         )
-        await tracker.finish(translation.model_dump(mode="json"))
-
-        await tracker.start(PipelineStage.TTS, SessionStatus.TRANSLATING_CUES)
-        clips = await asyncio.gather(
-            *(synthesize_cue(text, rider_language) for text in translation.translated_cues)
-        )
-        await tracker.finish([clip.model_dump(mode="json") for clip in clips])
     except Exception as error:
-        # Put the session back where it was so the call can be retried.
-        tracker.trace[tracker.stage] = {"status": "error", "output": {"error": str(error)}}
-        db.update_session(session_id, status=session["status"], trace=tracker.trace)
-        db.log_event(session_id, "PIPELINE_FAILED", {"stage": tracker.stage, "error": str(error)})
+        restore(session, tracker, error)
         await broadcast(session_id)
         raise
 
+
+async def confirm_route(session_id: str, revision: int) -> dict[str, Any]:
+    session = load(session_id)
+    if session["status"] != SessionStatus.AWAITING_CONFIRMATION or revision != session["revision"]:
+        raise InvalidTransition("Review the latest directions before confirming.")
+    if settings.use_mock_sarvam:
+        raise InvalidTransition("Switch back to Sarvam mode to confirm this route.")
+    tracker = StageTracker(session_id)
+    tracker.trace = dict(session["trace"])
+    extraction = ExtractionResult.model_validate(
+        tracker.trace[PipelineStage.LANDMARK_EXTRACTION]["output"]
+    )
+    try:
+        return await publish(
+            session,
+            tracker,
+            extraction,
+            session["transcript"],
+            Language(session["customer_language"]),
+            Language(session["rider_language"]),
+            0,
+        )
+    except Exception as error:
+        restore(session, tracker, error)
+        await broadcast(session_id)
+        raise
+
+
+async def publish(
+    session: dict[str, Any],
+    tracker: StageTracker,
+    extraction: ExtractionResult,
+    transcript: str,
+    customer_language: Language,
+    rider_language: Language,
+    seconds: int,
+) -> dict[str, Any]:
+    if extraction.fallback_needed or len(extraction.landmarks) != LANDMARK_COUNT:
+        raise InvalidTransition("The route needs clarification.")
+    session_id = session["id"]
+    await tracker.start(PipelineStage.TRANSLATION, SessionStatus.TRANSLATING_CUES)
+    translation = await translate_cues([item.cue for item in extraction.landmarks], rider_language)
+    await tracker.finish(translation.model_dump(mode="json"))
+
+    await tracker.start(PipelineStage.TTS, SessionStatus.TRANSLATING_CUES)
+    clips = await asyncio.gather(
+        *(synthesize_cue(text, rider_language) for text in translation.translated_cues)
+    )
+    await tracker.finish([clip.model_dump(mode="json") for clip in clips])
     db.replace_cues(session_id, extraction.landmarks, translation.translated_cues, clips)
     tracker.trace[PipelineStage.READY] = {
         "status": "done",
         "duration_ms": 0,
-        "output": {"cue_count": len(clips), "fallback_needed": extraction.fallback_needed},
+        "output": {"cue_count": len(clips)},
     }
-    db.log_event(
-        session_id,
-        "CALL_COMPLETED",
-        {"duration_seconds": call.duration_seconds, "confidence": extraction.confidence},
-    )
+    db.log_event(session_id, "MOCK_CALL_COMPLETED" if seconds else "ROUTE_CONFIRMED")
     db.update_session(
         session_id,
         status=SessionStatus.READY_FOR_RIDER,
@@ -181,10 +261,10 @@ async def run_pipeline(
         customer_language=customer_language,
         rider_language=rider_language,
         confidence=extraction.confidence,
-        fallback_needed=extraction.fallback_needed,
-        fallback_reason=extraction.fallback_reason,
+        fallback_needed=False,
+        fallback_reason=None,
         current_cue_index=0,
-        call_duration_seconds=session["call_duration_seconds"] + call.duration_seconds,
+        call_duration_seconds=session["call_duration_seconds"] + seconds,
     )
     return await broadcast(session_id)
 
@@ -233,6 +313,8 @@ async def repeat_cue(session_id: str) -> dict[str, Any]:
 async def request_clarification(session_id: str) -> dict[str, Any]:
     """Call the customer again about the current landmark and replace the cue."""
     session = load_for_rider(session_id)
+    if not settings.use_mock_sarvam or session["cues"][0]["audio"]["provider"] != "mock":
+        raise InvalidTransition("Pause navigation and verify the last known landmark.")
     index = session["current_cue_index"]
     cue = session["cues"][index]
     landmark = session["landmarks"][index]

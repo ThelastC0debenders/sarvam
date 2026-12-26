@@ -3,35 +3,22 @@ import re
 from dataclasses import dataclass
 
 from config import settings
-from models import LANDMARK_COUNT, CueAction, ExtractedLandmark, ExtractionResult
+from models import LANDMARK_COUNT, Language, CueAction, ExtractedLandmark, ExtractionResult
+from services.route_draft import extract_draft, missing_numbered_turn
 from utils.mock_data import (
     CLARIFY_TEMPLATE,
     COLOURS,
     CUE_TEMPLATES,
     EN,
     GENERIC_CLARIFICATION,
-    GENERIC_CUES,
     LANDMARKS,
 )
 
 
-async def extract_landmarks(transcript: str) -> ExtractionResult:
+async def extract_landmarks(transcript: str, language: Language = EN) -> ExtractionResult:
     """Turn messy, code-mixed directions into exactly 3 landmarks with short English cues."""
     if not settings.use_mock_sarvam:
-        # TODO: Plug in Sarvam 105B Conversations
-        # SDK: AsyncSarvamAI(api_subscription_key=settings.sarvam_api_key).chat.completions_v2(...)
-        # POST https://api.sarvam.ai/v2/chat/completions
-        # Header: api-subscription-key: settings.sarvam_api_key
-        # JSON: {
-        #   "model": "sarvam-105b-conversations",
-        #   "messages": [{"role": "system", "content": <extraction rules>},
-        #                {"role": "user", "content": transcript}],
-        #   "temperature": 0,
-        #   "response_format": {"type": "json_schema", "json_schema": <ExtractionResult schema>}
-        # }
-        # Response: {"choices": [{"message": {"content": "<json string>"}}], ...}
-        # Validate with ExtractionResult.model_validate_json(content).
-        raise NotImplementedError("Sarvam LLM adapter is not implemented yet")
+        return await extract_draft(transcript, language)
 
     await asyncio.sleep(settings.mock_latency_seconds)
     return _mock_extract(transcript)
@@ -39,11 +26,6 @@ async def extract_landmarks(transcript: str) -> ExtractionResult:
 
 async def clarify_cue(landmark: str, is_placeholder: bool) -> str:
     """Return a new English cue for a rider who is still lost."""
-    if not settings.use_mock_sarvam:
-        # TODO: Plug in Sarvam 105B Conversations
-        # Same endpoint as extract_landmarks. Also pass the customer's clarification transcript.
-        raise NotImplementedError("Sarvam LLM adapter is not implemented yet")
-
     await asyncio.sleep(settings.mock_latency_seconds)
     return GENERIC_CLARIFICATION[EN] if is_placeholder else CLARIFY_TEMPLATE[EN].format(landmark)
 
@@ -186,17 +168,12 @@ def _mock_extract(transcript: str) -> ExtractionResult:
         )
         for mention in chosen
     ]
-    for generic in GENERIC_CUES[len(chosen) :]:
-        landmarks.append(
-            ExtractedLandmark(
-                name="unknown", action=CueAction.FIND, cue=generic[EN], is_placeholder=True
-            )
-        )
-
     detailed = sum(1 for mention in chosen if mention.score > 0)
     confidence = round(min(0.3 + 0.15 * len(chosen) + 0.07 * detailed, 0.96), 2)
     reason = None
-    if len(chosen) < LANDMARK_COUNT:
+    if missing_numbered_turn(transcript, landmarks):
+        reason = "Demo mode cannot verify numbered turns. Use Sarvam mode for this route."
+    elif len(chosen) < LANDMARK_COUNT:
         reason = f"Found {len(chosen)} of {LANDMARK_COUNT} landmarks"
     elif confidence < settings.confidence_threshold:
         reason = "The landmarks have no directions or distinguishing details"

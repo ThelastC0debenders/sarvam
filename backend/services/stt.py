@@ -1,6 +1,7 @@
 import asyncio
 
 from config import settings
+from services.sarvam import client, SarvamError
 from models import Language, TranscriptResult
 from utils.mock_data import STT_SAMPLES
 
@@ -11,14 +12,21 @@ async def transcribe_audio(audio: bytes, filename: str, language: Language) -> T
         raise ValueError("Audio file is empty")
 
     if not settings.use_mock_sarvam:
-        # TODO: Plug in Sarvam Saaras v4
-        # SDK: AsyncSarvamAI(api_subscription_key=settings.sarvam_api_key).speech_to_text.transcribe(...)
-        # POST https://api.sarvam.ai/speech-to-text  (multipart/form-data)
-        # Header: api-subscription-key: settings.sarvam_api_key
-        # Form: file=(filename, audio), model="saaras:v4", mode="codemix", language_code=language
-        # Response: {"request_id", "transcript", "language_code", "language_probability", ...}
-        # Map language_probability -> confidence.
-        raise NotImplementedError("Sarvam speech-to-text adapter is not implemented yet")
+        async with client("Transcription") as api:
+            result = await api.speech_to_text.transcribe(
+                file=(filename, audio),
+                model="saaras:v4",
+                mode="codemix",
+                language_code=language.value,
+            )
+            if not result.transcript.strip():
+                raise SarvamError("No speech detected. Please record your directions again.")
+            return TranscriptResult(
+                transcript=result.transcript.strip(),
+                language_code=language,
+                confidence=result.language_probability,
+                provider="saaras:v4",
+            )
 
     await asyncio.sleep(settings.mock_latency_seconds)
     return TranscriptResult(

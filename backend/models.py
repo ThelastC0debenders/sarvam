@@ -21,6 +21,8 @@ class SessionStatus(StrEnum):
     CALLING_CUSTOMER = "CALLING_CUSTOMER"
     EXTRACTING_LANDMARKS = "EXTRACTING_LANDMARKS"
     TRANSLATING_CUES = "TRANSLATING_CUES"
+    NEEDS_CLARIFICATION = "NEEDS_CLARIFICATION"
+    AWAITING_CONFIRMATION = "AWAITING_CONFIRMATION"
     READY_FOR_RIDER = "READY_FOR_RIDER"
     NAVIGATING = "NAVIGATING"
     COMPLETED = "COMPLETED"
@@ -45,6 +47,8 @@ class CueAction(StrEnum):
     OPPOSITE = "OPPOSITE"
     NEAR = "NEAR"
     FIND = "FIND"
+    PASS = "PASS"
+    STOP = "STOP"
 
 
 # --- Adapter contracts (services/*.py) ---
@@ -62,7 +66,7 @@ class CallResult(BaseModel):
 class TranscriptResult(BaseModel):
     transcript: str
     language_code: Language
-    confidence: float = Field(ge=0, le=1)
+    confidence: float | None = Field(ge=0, le=1)
     provider: str
 
 
@@ -70,7 +74,9 @@ class ExtractedLandmark(BaseModel):
     name: str
     action: CueAction
     cue: str
-    # True when the customer gave too few landmarks and a safe generic cue fills the slot.
+    turn_number: int | None = Field(default=None, ge=1)
+    destination_side: Literal["LEFT", "RIGHT"] | None = None
+    evidence: str | None = None
     is_placeholder: bool = False
 
     @field_validator("cue")
@@ -83,11 +89,12 @@ class ExtractedLandmark(BaseModel):
 
 class ExtractionResult(BaseModel):
     landmarks: list[ExtractedLandmark] = Field(
-        min_length=LANDMARK_COUNT, max_length=LANDMARK_COUNT
+        max_length=LANDMARK_COUNT
     )
     confidence: float = Field(ge=0, le=1)
     fallback_needed: bool
     fallback_reason: str | None = None
+    readback: str | None = None
     provider: str
 
 
@@ -99,6 +106,7 @@ class TranslationResult(BaseModel):
 
 
 class AudioResult(BaseModel):
+    content: bytes | None = Field(default=None, exclude=True, repr=False)
     audio_id: str
     audio_url: str | None = None
     language: Language

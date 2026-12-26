@@ -1,23 +1,26 @@
 # GaliGuide
 
-GaliGuide is a last-mile delivery voice navigation agent. It replaces the 8-minute call between a lost rider and a customer with one automated call that asks for landmarks, then speaks three short cues to the rider in their own language.
+GaliGuide turns local delivery directions into three short cues in the rider's language. This prototype accepts text and recordings in the browser. It does not dial phone numbers. Use it locally with fictional orders.
 
-**Status:** demo MVP. Speech-to-text, landmark extraction, translation, text-to-speech and phone calls are all mocked. No external API is called and no API key is needed.
+## Try a delivery
 
-## How it works
+1. In Sarvam API mode select **Tamil to English** or **English to Tamil** in Dispatch to process a sample immediately. To record your own directions, create a delivery or open **Try Hindi to Kannada** and select your languages.
+2. In **Mock demo**, click **Process directions** to try the sample with browser speech. Mock recordings return preset text. To use your own speech, enable Sarvam below.
+3. In **Sarvam API** mode, select **Record directions**, speak for up to 29 seconds, stop, review your recording and select **Process directions**. Microphone access requires localhost, loopback or HTTPS. You can also type or upload WAV, MP3, WebM or MP4 (under 30 seconds, 10 MB maximum).
+4. Answer any follow-up or submit corrections. Check the customer-language summary and the English steps, including the exact turn and entrance. Select **Confirm route and prepare audio**. The mock demo skips confirmation.
+5. Open Rider earbud, press **Start** and use **Next cue** and **Repeat**. Verify the output with a native speaker in a stationary test. Voice controls and automatic location triggers are future work.
 
-1. Dispatch creates a delivery session.
-2. The voice agent calls the customer, who describes the way in everyday, code-mixed speech.
-3. The pipeline extracts 3 landmarks, turns each into a cue of 10 words or fewer, translates the cues and prepares audio.
-4. The rider hears one cue at a time and can move on, repeat it, ask for help or mark the order delivered.
+Example for the live pipeline
 
-If the customer gives fewer than 3 usable landmarks, generic cues fill the gaps and the session is flagged for another call.
+> Bus stop se aao. Green medical shop cross karo. Pehli nahi, doosri left lena, chai ki dukaan ke paas. Right pe blue gate hai.
 
-Supported languages: Hindi, Tamil, English, Telugu, Kannada and Malayalam.
+The last cue should identify the blue gate on the right as a stop. If a turn number disappears, correct the route before confirming.
 
 ## Run locally
 
 You need Python 3.11 or later and Node.js 20.19.0+ or 22.12.0+.
+
+After the initial setup below, run `make backend` and `make frontend` from the project root in separate terminals. Open http://localhost:5174. The backend uses its own virtual environment and reloads when `backend/.env` changes. Press Ctrl+C in each terminal to stop.
 
 Backend, in one terminal:
 
@@ -25,8 +28,8 @@ Backend, in one terminal:
 cd backend
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp .env.example .env
-.venv/bin/uvicorn main:app --reload --port 8000
+test -f .env || cp .env.example .env
+.venv/bin/uvicorn main:app --reload --reload-include '.env' --port 8000
 ```
 
 Frontend, in a second terminal:
@@ -37,20 +40,31 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173 and click **Hinglish apartment** to run a full demo delivery. API docs are at http://localhost:8000/docs.
+Open http://localhost:5173. If the port is busy, run `npm run dev -- --port 5174` and open the URL printed by Vite. The dev server proxies HTTP and WebSocket requests to port 8000. API docs are at http://localhost:8000/docs.
 
-Cues are spoken with the browser's built-in voices. If the device has no voice for the rider's language, the English cue is spoken instead and the screen says so.
+## Enable Sarvam
 
-## Views
+Create an API key on [Indus](https://indus.sarvam.ai/). Set both variables in the ignored `backend/.env` file, restart the backend if needed, and refresh the page. Keep the key on the server.
 
-| View | Purpose |
-| --- | --- |
-| Dispatch | Create a delivery or run a demo, watch each pipeline stage live, inspect its JSON |
-| Customer call | Simulate the call with typed directions, a preset or a `.wav`/`.mp3` file |
-| Rider earbud | One large cue at a time, spoken automatically |
-| Sessions & metrics | Past sessions, minutes saved, repeat rate and languages |
+```dotenv
+USE_MOCK_SARVAM=false
+SARVAM_API_KEY=replace_with_your_key
+```
 
-In mock mode an uploaded recording is not transcribed: it returns a sample transcript in the customer's language.
+Live mode sends submitted recordings and directions to Sarvam and can consume credits. The browser shows the selected mode. A configured key is only verified on a provider request.
+
+| Stage | Service | Role |
+| --- | --- | --- |
+| Recording | Saaras v4 | Code-mixed transcription. Typed input skips this stage. |
+| Draft | Sarvam 105B | Extract ordered steps with evidence, turn numbers, arrival side and a readback or clarification. |
+| Translation | Mayura | English cues to the selected language. English output skips translation. |
+| Playback | Bulbul v4 Flash | Generate three WAV clips after confirmation. Store audio separately from the WebSocket trace. |
+
+The UI offers Hindi, Tamil, English, Telugu, Kannada and Malayalam. Language quality and actual API operation require testing with a live key.
+
+## Test locally
+
+From `backend/`, run `.venv/bin/python -m unittest discover -s tests -v`. The tests exercise FastAPI, SQLite and the installed Sarvam SDK with simulated HTTP responses. From `frontend/`, run `npm run build`.
 
 ## API
 
@@ -59,47 +73,22 @@ In mock mode an uploaded recording is not transcribed: it returns a sample trans
 | POST | `/api/sessions` | Create a session |
 | GET | `/api/sessions` | List sessions |
 | GET | `/api/sessions/{id}` | Get a session with its cues, trace and events |
-| POST | `/api/sessions/{id}/simulate-call` | Run the pipeline. Multipart form with `transcript` or `audio` |
+| POST | `/api/sessions/{id}/simulate-call` | Process `transcript` or `audio` and optional `reply_to` draft revision |
+| POST | `/api/sessions/{id}/confirm` | Submit the reviewed `revision` as JSON and generate clips |
+| GET | `/api/audio/{audio_id}` | Fetch a WAV clip |
+| GET | `/api/mode` | Mock flag and key presence |
 | POST | `/api/sessions/{id}/start` | Start navigation |
 | GET | `/api/sessions/{id}/current-cue` | Get the current cue |
 | POST | `/api/sessions/{id}/next` | Move to the next cue |
 | POST | `/api/sessions/{id}/repeat` | Repeat the current cue |
-| POST | `/api/sessions/{id}/clarify` | Call the customer again and replace the current cue |
+| POST | `/api/sessions/{id}/clarify` | Simulate a replacement cue in mock mode only |
 | POST | `/api/sessions/{id}/complete` | Mark as delivered |
 | GET | `/api/metrics` | Dashboard metrics |
 | GET | `/api/scenarios` | Demo scenarios |
 | GET | `/health` | Health check |
 | WS | `/ws/sessions/{id}` | Live session updates |
 
-Session states: `CREATED` → `CALLING_CUSTOMER` → `EXTRACTING_LANDMARKS` → `TRANSLATING_CUES` → `READY_FOR_RIDER` → `NAVIGATING` → `COMPLETED`
-
-## Configuration
-
-Set these in `backend/.env`:
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `USE_MOCK_SARVAM` | `true` | Use the mock adapters |
-| `SARVAM_API_KEY` | empty | Not used until the real adapters are written |
-| `FRONTEND_ORIGIN` | `http://localhost:5173` | Origin allowed by CORS |
-| `DATABASE_PATH` | `galiguide.db` | SQLite file, relative to `backend/` |
-| `MOCK_LATENCY_SECONDS` | `0.4` | Delay in each mock adapter |
-| `CONFIDENCE_THRESHOLD` | `0.8` | Sessions below this are flagged for another call |
-| `BASELINE_CALL_SECONDS` | `480` | Call length used to work out minutes saved |
-
-## Connecting Sarvam AI
-
-Each adapter in `backend/services/` has a typed input and output, and a `TODO` with the endpoint and payload that replace the mock. The orchestrator does not need to change for the first four.
-
-| Adapter | Sarvam service | Called through |
-| --- | --- | --- |
-| `stt.py` | Saaras v4 | `sarvamai` SDK |
-| `llm.py` | Sarvam 105B Conversations | `sarvamai` SDK |
-| `translate.py` | Mayura | `sarvamai` SDK |
-| `tts.py` | Bulbul v4 Flash | `sarvamai` SDK |
-| `voice_agent.py` | Voice Agents | HTTP, with the result sent to a webhook |
-
-Setting `USE_MOCK_SARVAM=false` before an adapter is written returns a 501 error. Playing Bulbul audio also needs the change marked in `frontend/src/utils/speech.js`.
+Live drafts pause at `NEEDS_CLARIFICATION` or `AWAITING_CONFIRMATION`. A stale confirmation is rejected. Successful generation transitions to `READY_FOR_RIDER`, then `NAVIGATING` and `COMPLETED`.
 
 ## Project structure
 
@@ -110,7 +99,7 @@ backend/
   models.py      Schemas and adapter contracts
   db.py          SQLite storage and metrics
   routes/        REST endpoints
-  services/      Orchestrator and the five adapters
+  services/      Orchestrator and Sarvam adapters
   utils/         Demo scenarios and mock vocabulary
 frontend/src/
   App.jsx        Navigation and shared state
@@ -122,6 +111,8 @@ frontend/src/
 
 ## Known limits
 
-- The mock extractor matches keywords; it does not understand language.
+- The mock extractor matches keywords. It cannot reliably interpret arbitrary directions.
+- A model-generated summary or score cannot verify a real route. Check the turn, gate and language manually.
+- The API's legacy savings estimate uses an assumed 480-second baseline for simulated calls only.
 - The regional-language text needs review by native speakers before real use.
-- There is no authentication, and customer names and phone numbers are stored unencrypted. Run it locally only.
+- There is no authentication, and customer names, phone numbers, transcripts and synthesized clips are stored unencrypted in SQLite. Run it locally only.

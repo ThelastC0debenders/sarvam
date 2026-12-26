@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { clarifyCue, completeSession, nextCue, repeatCue, startNavigation } from '../api/client.js'
-import { isPipelineRunning, LANGUAGES } from '../utils/languages.js'
+import { clipUrl, clarifyCue, completeSession, nextCue, repeatCue, startNavigation } from '../api/client.js'
+import { isDraft, isPipelineRunning, LANGUAGES } from '../utils/languages.js'
 import { cancelSpeech, speak } from '../utils/speech.js'
 
 const WAVE_BARS = [0, 0.15, 0.3, 0.1, 0.4, 0.2, 0.35, 0.05, 0.25]
@@ -49,9 +49,11 @@ export default function RiderEarbudMode({ session, run, applySession, goTo }) {
   const cue = session?.cues[session.current_cue_index]
   const { text, english_text: englishText, language } = cue ?? {}
 
+  const audioUrl = clipUrl(cue?.audio.audio_url)
   const playCue = useCallback(() => {
     setSpeaking(false)
     speak({
+      audioUrl,
       text,
       englishText,
       language,
@@ -59,7 +61,7 @@ export default function RiderEarbudMode({ session, run, applySession, goTo }) {
       onEnd: () => setSpeaking(false),
       onNotice: setNotice,
     })
-  }, [text, englishText, language])
+  }, [text, englishText, language, audioUrl])
 
   // Auto-play whenever the step or its wording changes (a clarified cue has new text).
   useEffect(() => {
@@ -99,14 +101,17 @@ export default function RiderEarbudMode({ session, run, applySession, goTo }) {
     )
   }
   if (isPipelineRunning(session.status)) {
-    return <Message title="Getting directions" detail={`Talking to ${session.customer_name}.`} />
+    return <Message title="Getting directions" detail="Processing directions." />
+  }
+  if (isDraft(session.status)) {
+    return <Message title="Waiting for confirmation" detail={session.fallback_reason || 'Review the route before starting.'} action="REVIEW DIRECTIONS" onAction={() => goTo('call')} />
   }
   if (session.status === 'CREATED') {
     return (
       <Message
         title="No cues yet"
-        detail={`${session.customer_name} has not been called.`}
-        action="CALL CUSTOMER"
+        detail="Add directions first."
+        action="ADD DIRECTIONS"
         onAction={() => goTo('call')}
       />
     )
@@ -148,7 +153,8 @@ export default function RiderEarbudMode({ session, run, applySession, goTo }) {
         {pending !== 'clarify' &&
           notice === 'english' &&
           `No ${LANGUAGES[cue.language]} voice on this device, speaking English`}
-        {pending !== 'clarify' && notice === 'silent' && 'This device cannot play speech'}
+        {notice === 'retry' && 'Audio could not play. Tap Repeat to retry.'}
+        {pending !== 'clarify' && notice === 'silent'  && 'This device cannot play speech'}
       </p>
 
       <div className="grid grid-cols-2 gap-3">
@@ -171,14 +177,14 @@ export default function RiderEarbudMode({ session, run, applySession, goTo }) {
         >
           REPEAT
         </button>
-        <button
+        {!audioUrl && <button
           type="button"
           disabled={Boolean(pending)}
           onClick={() => act('clarify', clarifyCue)}
           className={`${button} bg-neutral-800 text-white active:bg-neutral-700`}
         >
           NEED HELP
-        </button>
+        </button>}
         <button
           type="button"
           disabled={Boolean(pending)}

@@ -1,5 +1,4 @@
-// TODO: Swap for Sarvam Bulbul audio URL playback. When cue.audio.audio_url is set, play it
-// with `new Audio(url)` and keep the same speak()/cancelSpeech() interface.
+let playing = null
 
 const synth = window.speechSynthesis
 let latestRequest = 0
@@ -22,10 +21,27 @@ function findVoice(language) {
  * Without a voice for the rider's language, the English text is spoken instead.
  * onNotice receives 'english' (fallback used), 'silent' (nothing can play) or null.
  */
-export function speak({ text, englishText, language, onStart, onEnd, onNotice }) {
+export function speak({ audioUrl, text, englishText, language, onStart, onEnd, onNotice }) {
   cancelSpeech()
   const request = latestRequest
   const isCurrent = () => request === latestRequest
+
+  if (audioUrl) {
+    const clip = new Audio(audioUrl)
+    playing = clip
+    clip.onplaying = () => {
+      if (!isCurrent()) return
+      onNotice(null)
+      onStart()
+    }
+    clip.onended = () => isCurrent() && onEnd()
+    clip.play().catch(() => {
+      if (!isCurrent()) return
+      onNotice('retry')
+      onEnd()
+    })
+    return
+  }
 
   if (!synth) {
     onNotice('silent')
@@ -54,5 +70,7 @@ export function speak({ text, englishText, language, onStart, onEnd, onNotice })
 
 export function cancelSpeech() {
   latestRequest += 1
+  playing?.pause()
+  playing = null
   synth?.cancel()
 }

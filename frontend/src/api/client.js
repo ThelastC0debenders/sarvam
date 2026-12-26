@@ -38,14 +38,22 @@ export const createSession = (data) =>
 
 export const listSessions = () => request('/sessions')
 export const getSession = (id) => request(`/sessions/${id}`)
+export const getMode = () => request('/mode')
+export const clipUrl = (path) => path ? API_BASE_URL + path : null
+export const confirmRoute = (id, revision) => request(`/sessions/${id}/confirm`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ revision }),
+})
 export const listScenarios = () => request('/scenarios')
 export const getMetrics = () => request('/metrics')
 
 // Pass either `transcript` (string) or `audio` (File).
-export function simulateCall(id, { transcript, audio, customerLanguage, riderLanguage }) {
+export function simulateCall(id, { transcript, audio, customerLanguage, riderLanguage, replyTo }) {
   const form = new FormData()
   if (audio) form.append('audio', audio)
   else form.append('transcript', transcript)
+  if (replyTo) form.append('reply_to', replyTo)
   if (customerLanguage) form.append('customer_language', customerLanguage)
   if (riderLanguage) form.append('rider_language', riderLanguage)
   return request(`/sessions/${id}/simulate-call`, { method: 'POST', body: form })

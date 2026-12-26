@@ -86,9 +86,9 @@ export default function MetricsDashboard({ session, run, openSession, goTo }) {
           detail={`of ${metrics.total_sessions} sessions`}
         />
         <Kpi
-          label="Avg minutes saved"
-          value={metrics.avg_minutes_saved}
-          detail="per delivery, simulated calls vs 8 min"
+          label="Help requests"
+          value={metrics.clarify_count}
+          detail="during navigation"
         />
         <Kpi
           label="Cue repeat rate"

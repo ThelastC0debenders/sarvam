@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { getSession } from '../api/client.js'
 
-const WS_BASE_URL = import.meta.env.VITE_WS_BASE_URL ?? 'ws://localhost:8000'
+const WS_BASE_URL = import.meta.env.VITE_WS_BASE_URL ??
+  (import.meta.env.VITE_API_BASE_URL || window.location.origin).replace(/^http/, 'ws')
 const SESSION_NOT_FOUND_CODE = 4404
 const POLL_INTERVAL_MS = 2000
 const MAX_RECONNECT_DELAY_MS = 10000

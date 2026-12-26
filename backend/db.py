@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS cues (
     audio TEXT NOT NULL,
     clarified INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS audio_clips (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    content BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -132,11 +137,17 @@ def replace_cues(
     audio: list[AudioResult],
 ) -> None:
     with connect() as connection:
+        connection.execute("DELETE FROM audio_clips WHERE session_id = ?", (session_id,))
         connection.execute("DELETE FROM landmarks WHERE session_id = ?", (session_id,))
         connection.execute("DELETE FROM cues WHERE session_id = ?", (session_id,))
         for position, (landmark, text, clip) in enumerate(
             zip(landmarks, translated_cues, audio, strict=True), start=1
         ):
+            if clip.content:
+                connection.execute(
+                    "INSERT INTO audio_clips VALUES (?, ?, ?)",
+                    (clip.audio_id, session_id, clip.content),
+                )
             connection.execute(
                 "INSERT INTO landmarks (session_id, position, name, action, is_placeholder) "
                 "VALUES (?, ?, ?, ?, ?)",
@@ -147,6 +158,12 @@ def replace_cues(
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (session_id, position, landmark.cue, text, clip.language, clip.model_dump_json()),
             )
+
+
+def get_audio(audio_id: str) -> bytes | None:
+    with connect() as connection:
+        row = connection.execute("SELECT content FROM audio_clips WHERE id = ?", (audio_id,)).fetchone()
+        return row["content"] if row else None
 
 
 def update_cue(cue_id: int, english_text: str, text: str, audio: AudioResult) -> None:
@@ -205,7 +222,7 @@ def get_metrics() -> dict[str, Any]:
                    COALESCE(SUM(status = 'COMPLETED'), 0) AS deliveries_navigated,
                    COALESCE(SUM(repeat_count), 0) AS cue_repeat_count,
                    COALESCE(SUM(clarify_count), 0) AS clarify_count,
-                   AVG(CASE WHEN status = 'COMPLETED'
+                   AVG(CASE WHEN status = 'COMPLETED' AND call_duration_seconds > 0
                        THEN MAX(0, ? - call_duration_seconds) END) AS avg_seconds_saved
             FROM sessions
             """,

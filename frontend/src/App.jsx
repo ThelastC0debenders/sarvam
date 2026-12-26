@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-import { listScenarios } from './api/client.js'
+import { getMode, listScenarios } from './api/client.js'
 import CustomerCallSimulator from './components/CustomerCallSimulator.jsx'
 import DispatchPipeline from './components/DispatchPipeline.jsx'
 import MetricsDashboard from './components/MetricsDashboard.jsx'
@@ -10,7 +10,7 @@ import { STATUS_LABELS } from './utils/languages.js'
 
 const TABS = [
   { id: 'dispatch', label: 'Dispatch' },
-  { id: 'call', label: 'Customer call' },
+  { id: 'call', label: 'Directions' },
   { id: 'rider', label: 'Rider earbud' },
   { id: 'metrics', label: 'Sessions & metrics' },
 ]
@@ -26,13 +26,15 @@ const CONNECTIONS = {
 export default function App() {
   const [tab, setTab] = useState('dispatch')
   const [sessionId, setSessionId] = useState(null)
+  const [mode, setMode] = useState(null)
   const [scenarios, setScenarios] = useState([])
   const [error, setError] = useState(null)
   const { session, connection, applySession } = useSessionSocket(sessionId)
 
   const loadScenarios = useCallback(() => {
-    listScenarios()
-      .then((items) => {
+    Promise.all([listScenarios(), getMode()])
+      .then(([items, config]) => {
+        setMode(config)
         setScenarios(items)
         setError(null)
       })
@@ -61,7 +63,7 @@ export default function App() {
   )
 
   const status = CONNECTIONS[connection]
-  const shared = { session, scenarios, run, applySession, openSession, goTo: setTab }
+  const shared = { mode, session, scenarios, run, applySession, openSession, goTo: setTab }
 
   return (
     <div className="min-h-screen">
@@ -69,6 +71,9 @@ export default function App() {
         <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
           <h1 className="text-lg font-bold">
             GaliGuide
+            <span className="ml-2 text-xs font-normal text-neutral-600">
+              {mode && (mode.mock ? 'Mock demo' : mode.configured ? 'Sarvam API' : 'API key missing')}
+            </span>
           </h1>
           <nav aria-label="Views" className="order-last flex w-full gap-1 overflow-x-auto md:order-none md:w-auto">
             {TABS.map(({ id, label }) => (

@@ -1,10 +1,10 @@
 import { useState } from 'react'
 
 import { createSession, simulateCall } from '../api/client.js'
-import { isPipelineRunning, LANGUAGES } from '../utils/languages.js'
+import { isDraft, isPipelineRunning, LANGUAGES } from '../utils/languages.js'
 
 const STAGES = [
-  { id: 'CALLING', label: 'Calling' },
+  { id: 'CALLING', label: 'Call' },
   { id: 'STT', label: 'STT' },
   { id: 'LANDMARK_EXTRACTION', label: 'Landmark extraction' },
   { id: 'TRANSLATION', label: 'Translation' },
@@ -121,9 +121,9 @@ function CueResults({ session, goTo }) {
         <button type="button" className="btn-primary" onClick={() => goTo('rider')}>
           Open rider earbud
         </button>
-        {session.status !== 'COMPLETED' && (
+        {session.status === 'READY_FOR_RIDER' && (
           <button type="button" className="btn-secondary" onClick={() => goTo('call')}>
-            Call customer again
+            Update directions
           </button>
         )}
       </div>
@@ -131,7 +131,7 @@ function CueResults({ session, goTo }) {
   )
 }
 
-export default function DispatchPipeline({ session, scenarios, run, applySession, openSession, goTo }) {
+export default function DispatchPipeline({ mode, session, scenarios, run, applySession, openSession, goTo }) {
   const [form, setForm] = useState(EMPTY_FORM)
   const [busy, setBusy] = useState(false)
 
@@ -145,7 +145,20 @@ export default function DispatchPipeline({ session, scenarios, run, applySession
     if (created) {
       openSession(created)
       setForm(EMPTY_FORM)
+      goTo('call')
     }
+  }
+
+  async function recordExample() {
+    setBusy(true)
+    const created = await run(() => createSession({
+      ...scenarios[0].session, customer_language: 'hi-IN', rider_language: 'kn-IN',
+    }))
+    if (created) {
+      openSession(created)
+      goTo('call')
+    }
+    setBusy(false)
   }
 
   async function runScenario(scenario) {
@@ -153,7 +166,9 @@ export default function DispatchPipeline({ session, scenarios, run, applySession
     await run(async () => {
       const created = await createSession(scenario.session)
       openSession(created)
-      applySession(await simulateCall(created.id, { transcript: scenario.transcript }))
+      const result = await simulateCall(created.id, { transcript: scenario.transcript })
+      applySession(result)
+      if (isDraft(result.status)) goTo('call')
     })
     setBusy(false)
   }
@@ -163,7 +178,9 @@ export default function DispatchPipeline({ session, scenarios, run, applySession
       <div className="space-y-6">
         <section className="card">
           <h2 className="font-semibold">Run a demo delivery</h2>
-          <p className="mt-1 text-sm text-neutral-600">Creates a session and places the simulated call.</p>
+          <p className="mt-1 text-sm text-neutral-600"> {mode?.mock ? 'Sample data and browser speech. No calls are placed.' : 'Process sample text using Sarvam. No phone call is placed.'}</p>
+          <button type="button" className="btn-primary mt-4 w-full" disabled={busy || !scenarios.length}
+            onClick={recordExample}>Try Hindi to Kannada</button>
           <div className="mt-4 space-y-2">
             {scenarios.map((scenario) => (
               <button
@@ -247,9 +264,9 @@ export default function DispatchPipeline({ session, scenarios, run, applySession
             </p>
           </div>
           <Stepper trace={session?.trace ?? {}} />
-          {session?.status === 'CREATED' && !busy && (
+          {(session?.status === 'CREATED' || isDraft(session?.status)) && !busy && (
             <button type="button" className="btn-primary mt-6" onClick={() => goTo('call')}>
-              Call {session.customer_name}
+              {isDraft(session.status) ? 'Review directions' : 'Add directions'}
             </button>
           )}
         </section>
