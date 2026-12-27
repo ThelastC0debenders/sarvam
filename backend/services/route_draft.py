@@ -26,7 +26,7 @@ start, next and arrival are the three steps. Each is a physical landmark with ON
 - arrival: STOP at the final entrance, including the side if given.
 - name = visible place or object. LEFT/RIGHT means a real turn. PASS/STRAIGHT means going past something. Final arrival always uses STOP.
 - evidence = a continuous exact phrase copied from the transcript for that step.
-cues: exactly three strings, one for start, next and arrival in that order. Each is a short instruction of 8 words or fewer, never more than 10. Write every cue in ENGLISH, even when the transcript is Hindi, Tamil or mixed: translate verbs, common objects and colours ("laal gate" is "red gate", "chai ki dukaan" is "tea shop"). Keep only names in the original. Preserve proper nouns, shop names, before/after, opposites, numbers and colours. Keep an explicit ordinal when counting lanes, e.g. "second left". A gate on the right is STOP, with its side in the cue. Never add any side or number: an earlier right turn does not put the gate on the right. Never number the cues. Merge the starting approach into the first maneuver. Do not use an extra step for the approach.
+cues: exactly three strings, one for start, next and arrival in that order. Each is a short instruction of 8 words or fewer, never more than 10. Write every cue in ENGLISH, even when the transcript is Hindi, Tamil or mixed: translate verbs, common objects and colours ("laal gate" is "red gate", "chai ki dukaan" is "tea shop"). Keep only names in the original. Start each word of a shop, brand, building or road name with a capital letter ("Apollo Pharmacy", "Gate B") and write everyday objects in lower case ("red gate"). Preserve proper nouns, shop names, before/after, opposites, numbers and colours. Keep an explicit ordinal when counting lanes, e.g. "second left". A gate on the right is STOP, with its side in the cue. Never add any side or number: an earlier right turn does not put the gate on the right. Never number the cues. Merge the starting approach into the first maneuver. Do not use an extra step for the approach.
 A road or starting landmark counts as the approach. A gate or house is a valid arrival. No street address is needed.
 is_ambiguous: true when a rider could not follow the route, because a step is missing or the directions are only vague proximity such as "near the temple" or "after the big tree". A common landmark is fine when it comes with a clear movement, such as "go past the temple" or "stop opposite the medical shop".
 follow_up_question: when is_ambiguous is true, ONE short polite question in the customer's language, asking for the most useful concrete visual landmark such as a shop name or gate colour. Otherwise an empty string.
@@ -35,6 +35,10 @@ confidence: between 0 and 1.
 For a missing step write empty strings with action FIND, and an empty string for its cue. Never copy a sample. Always use English for cues. Use the named customer language only for readback and follow_up_question."""
 FINAL_TURN = """
 The customer has already answered a follow-up question. Do not ask another. Complete the route only from facts already stated. If a step is still missing, leave it empty and set is_ambiguous to true."""
+NIGHT = """
+It is dark where the rider is. A painted colour or a closed shop may not be visible. If no step names something lit at night, such as an ATM board, street light, neon sign, petrol pump or traffic signal, set is_ambiguous to true and ask in follow_up_question for one lit landmark near the turn or the entrance. When a step has a lit landmark, use it in the cue."""
+NOISY = """
+The recording had background noise, so words may be missing or wrong. Never guess them. If a step is missing or garbled, follow_up_question must ask the customer to repeat only that part, mentioning the last landmark you did hear."""
 
 # Asked when the model gives no usable question. Have native speakers review these.
 FOLLOW_UP_QUESTIONS = {
@@ -248,12 +252,21 @@ def parse_draft(
 
 
 async def extract_draft(
-    transcript: str, language: Language, final_turn: bool = False
+    transcript: str,
+    language: Language,
+    final_turn: bool = False,
+    night: bool = False,
+    noisy: bool = False,
 ) -> ExtractionResult:
     customer = json.dumps(
         {"customer_language": language.name.title(), "transcript": transcript}, ensure_ascii=False
     )
-    instructions = INSTRUCTIONS + (FINAL_TURN if final_turn else "")
+    instructions = (
+        INSTRUCTIONS
+        + (NIGHT if night else "")
+        + (NOISY if noisy else "")
+        + (FINAL_TURN if final_turn else "")  # Last, because it withdraws any question.
+    )
     async with client("Route extraction") as api:
         for attempt in range(2):
             result = await api.chat.completions_v2(

@@ -33,7 +33,9 @@ export default function VoiceRecorder({ disabled, onRecorded, onBusy }) {
     try {
       const mimeType = ['audio/webm;codecs=opus', 'audio/mp4'].find(type => MediaRecorder.isTypeSupported(type))
       if (!mimeType) throw new Error()
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      })
       capture.release = () => {
         clearInterval(capture.timer)
         clearTimeout(capture.limit)

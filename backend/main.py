@@ -52,8 +52,9 @@ async def health() -> dict[str, str | bool]:
 @app.websocket("/ws/sessions/{session_id}")
 async def session_socket(websocket: WebSocket, session_id: str) -> None:
     await websocket.accept()
-    session = db.get_session(session_id)
-    if session is None:
+    try:
+        session = orchestrator.load(session_id)
+    except orchestrator.SessionNotFound:
         await websocket.close(code=SESSION_NOT_FOUND_CODE, reason="Session not found")
         return
 

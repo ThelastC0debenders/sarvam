@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { createSession, simulateCall } from '../api/client.js'
+import { callCustomer, createSession, simulateCall } from '../api/client.js'
 import { isDraft, isPipelineRunning, LANGUAGES } from '../utils/languages.js'
 
 const STAGES = [
@@ -117,6 +117,11 @@ function CueResults({ session, goTo }) {
           {session.fallback_reason}. Call the customer again for better landmarks.
         </p>
       )}
+      {session.trace.TRANSLATION?.output?.warnings?.map((warning) => (
+        <p key={warning} role="status" className="mt-3 rounded-lg border border-black px-3 py-2 text-sm">
+          {warning}
+        </p>
+      ))}
       <ol className="mt-4 space-y-3">
         {session.cues.map((cue, index) => (
           <li key={cue.id} className="flex gap-3">
@@ -209,6 +214,11 @@ export default function DispatchPipeline({ mode, session, scenarios, run, applyS
       const created = await createSession(scenario.session)
       openSession(created)
       if (created.cache_hit) return // The backend is already preparing the cached cues.
+      if (scenario.dial) {
+        applySession(await callCustomer(created.id))
+        goTo('call')
+        return
+      }
       const result = await simulateCall(created.id, { transcript: scenario.transcript })
       applySession(result)
       if (isDraft(result.status)) goTo('call')
@@ -326,7 +336,8 @@ export default function DispatchPipeline({ mode, session, scenarios, run, applyS
             </p>
           </div>
           <Stepper trace={session?.trace ?? {}} />
-          {(session?.status === 'CREATED' || isDraft(session?.status)) && !busy && (
+          {(['CREATED', 'AWAITING_VOICE_NOTE'].includes(session?.status) ||
+            isDraft(session?.status)) && !busy && (
             <button type="button" className="btn-primary mt-6" onClick={() => goTo('call')}>
               {isDraft(session.status) ? 'Review directions' : 'Add directions'}
             </button>

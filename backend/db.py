@@ -8,8 +8,23 @@ from uuid import uuid4
 
 from config import settings
 from models import AudioResult, ExtractedLandmark, SessionCreate
+from services.light import period, period_at
 
-SCHEMA = """
+CACHE_TABLE = """
+CREATE TABLE IF NOT EXISTS landmark_cache (
+    building_name TEXT NOT NULL,
+    pin_code TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    light TEXT NOT NULL,
+    cues TEXT NOT NULL,
+    original_language TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    hit_count INTEGER NOT NULL DEFAULT 0,
+    cached_at TEXT NOT NULL,
+    PRIMARY KEY (building_name, pin_code, provider, light)
+);
+"""
+SCHEMA = CACHE_TABLE + """
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     order_id TEXT NOT NULL,
@@ -65,17 +80,6 @@ CREATE TABLE IF NOT EXISTS events (
     detail TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS landmark_cache (
-    building_name TEXT NOT NULL,
-    pin_code TEXT NOT NULL,
-    provider TEXT NOT NULL,
-    cues TEXT NOT NULL,
-    original_language TEXT NOT NULL,
-    confidence REAL NOT NULL,
-    hit_count INTEGER NOT NULL DEFAULT 0,
-    cached_at TEXT NOT NULL,
-    PRIMARY KEY (building_name, pin_code, provider)
-);
 CREATE INDEX IF NOT EXISTS idx_landmarks_session ON landmarks(session_id);
 CREATE INDEX IF NOT EXISTS idx_cues_session ON cues(session_id);
 CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id);
@@ -89,6 +93,8 @@ SESSION_COLUMNS = {
     "pushback_count": "INTEGER NOT NULL DEFAULT 0",
     "cache_hit": "INTEGER NOT NULL DEFAULT 0",
     "help_requested": "INTEGER NOT NULL DEFAULT 0",
+    "noisy_recordings": "INTEGER NOT NULL DEFAULT 0",
+    "light": "TEXT NOT NULL DEFAULT 'day'",
     "directions_started_at": "TEXT",
     "cues_ready_at": "TEXT",
 }
@@ -110,9 +116,29 @@ def connect() -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
+def tag_cached_routes(connection: sqlite3.Connection) -> None:
+    """Rebuild a cache from before day and night were kept apart, using each saved time."""
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(landmark_cache)")}
+    if "light" in columns:
+        return
+    rows = [dict(row) for row in connection.execute("SELECT * FROM landmark_cache")]
+    connection.execute("DROP TABLE landmark_cache")
+    connection.execute(CACHE_TABLE)
+    for row in rows:
+        row["light"] = period_at(datetime.fromisoformat(row["cached_at"]))
+        connection.execute(
+            f"INSERT INTO landmark_cache ({', '.join(row)}) "
+            f"VALUES ({', '.join(f':{column}' for column in row)})",
+            row,
+        )
+
+
 def init_db() -> None:
     with connect() as connection:
         connection.executescript(SCHEMA)
+        # Python's sqlite3 does not open a transaction for DROP or CREATE by itself.
+        connection.execute("BEGIN")
+        tag_cached_routes(connection)
         existing = {row["name"] for row in connection.execute("PRAGMA table_info(sessions)")}
         for column, definition in SESSION_COLUMNS.items():
             if column not in existing:
@@ -137,6 +163,7 @@ def create_session(data: SessionCreate) -> str:
     timestamp = now()
     row = data.model_dump(mode="json") | {
         "id": session_id,
+        "light": period(),
         "created_at": timestamp,
         "updated_at": timestamp,
     }
@@ -213,11 +240,14 @@ def log_event(session_id: str, event_type: str, detail: dict[str, Any] | None = 
         )
 
 
-def get_cached_route(building_name: str, pin_code: str, provider: str) -> dict[str, Any] | None:
+def get_cached_route(
+    building_name: str, pin_code: str, provider: str, light: str
+) -> dict[str, Any] | None:
     with connect() as connection:
         row = connection.execute(
-            "SELECT * FROM landmark_cache WHERE building_name = ? AND pin_code = ? AND provider = ?",
-            (building_name, pin_code, provider),
+            "SELECT * FROM landmark_cache "
+            "WHERE building_name = ? AND pin_code = ? AND provider = ? AND light = ?",
+            (building_name, pin_code, provider, light),
         ).fetchone()
     return dict(row) | {"cues": json.loads(row["cues"])} if row else None
 
@@ -226,6 +256,7 @@ def save_cached_route(
     building_name: str,
     pin_code: str,
     provider: str,
+    light: str,
     cues: list[dict[str, Any]],
     original_language: str,
     confidence: float,
@@ -235,9 +266,10 @@ def save_cached_route(
         connection.execute(
             """
             INSERT INTO landmark_cache
-                (building_name, pin_code, provider, cues, original_language, confidence, cached_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (building_name, pin_code, provider) DO UPDATE SET
+                (building_name, pin_code, provider, light, cues, original_language, confidence,
+                 cached_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (building_name, pin_code, provider, light) DO UPDATE SET
                 cues = excluded.cues, original_language = excluded.original_language,
                 confidence = excluded.confidence, cached_at = excluded.cached_at
             """,
@@ -245,6 +277,7 @@ def save_cached_route(
                 building_name,
                 pin_code,
                 provider,
+                light,
                 json.dumps(cues, ensure_ascii=False),
                 original_language,
                 confidence,
@@ -253,16 +286,17 @@ def save_cached_route(
         )
 
 
-def count_cache_hit(building_name: str, pin_code: str, provider: str) -> None:
+def count_cache_hit(building_name: str, pin_code: str, provider: str, light: str) -> None:
     with connect() as connection:
         connection.execute(
             "UPDATE landmark_cache SET hit_count = hit_count + 1 "
-            "WHERE building_name = ? AND pin_code = ? AND provider = ?",
-            (building_name, pin_code, provider),
+            "WHERE building_name = ? AND pin_code = ? AND provider = ? AND light = ?",
+            (building_name, pin_code, provider, light),
         )
 
 
-def delete_cached_route(building_name: str, pin_code: str, provider: str) -> None:
+def delete_cached_routes(building_name: str, pin_code: str, provider: str) -> None:
+    """Delete the day and the night route."""
     with connect() as connection:
         connection.execute(
             "DELETE FROM landmark_cache "

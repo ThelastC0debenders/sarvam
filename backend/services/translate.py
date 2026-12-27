@@ -1,7 +1,10 @@
 import asyncio
 import re
+import unicodedata
 
 from config import settings
+from services.names import lock_names, restore_names
+from services.route_draft import FILLER_RIGHT
 from services.sarvam import client, SarvamError
 from models import Language, TranslationResult
 from utils.mock_data import (
@@ -16,6 +19,56 @@ from utils.mock_data import (
 
 class WrongInstruction(SarvamError):
     """The translation reversed or dropped an instruction. Rewording the cue can fix it."""
+
+
+class LostName(WrongInstruction):
+    """The translation dropped or repeated a locked name."""
+
+
+# How each colour may appear in a translation, including the English word in native script.
+COLOUR_WORDS = {
+    "red": {
+        Language.HINDI: "लाल|रेड", Language.TAMIL: "சிவப்பு|சிகப்பு|சிவந்த|ரெட்",
+        Language.TELUGU: "ఎరుపు|ఎర్ర|రెడ్", Language.KANNADA: "ಕೆಂಪು|ರೆಡ್",
+        Language.MALAYALAM: "ചുവന്ന|ചുവപ്പ|റെഡ്",
+    },
+    "blue": {
+        Language.HINDI: "नील|ब्लू", Language.TAMIL: "நீல|ப்ளூ|புளூ",
+        Language.TELUGU: "నీల|బ్లూ", Language.KANNADA: "ನೀಲಿ|ಬ್ಲೂ",
+        Language.MALAYALAM: "നീല|ബ്ലൂ",
+    },
+    "green": {
+        Language.HINDI: "हरे|हरी|हरा|ग्रीन", Language.TAMIL: "பச்சை|கிரீன்",
+        Language.TELUGU: "పచ్చ|గ్రీన్", Language.KANNADA: "ಹಸಿರು|ಗ್ರೀನ್",
+        Language.MALAYALAM: "പച്ച|ഗ്രീൻ",
+    },
+    "yellow": {
+        Language.HINDI: "पील|येलो|यलो", Language.TAMIL: "மஞ்சள்|யெல்லோ",
+        Language.TELUGU: "పసుపు|ఎల్లో|యెల్లో", Language.KANNADA: "ಹಳದಿ|ಯೆಲ್ಲೋ",
+        Language.MALAYALAM: "മഞ്ഞ|യെല്ലോ",
+    },
+    "white": {
+        Language.HINDI: "सफ़?ेद|व्हाइट", Language.TAMIL: "வெள்ளை|வைட்|ஒயிட்",
+        Language.TELUGU: "తెల్ల|తెలుపు|వైట్", Language.KANNADA: "ಬಿಳಿ|ವೈಟ್",
+        Language.MALAYALAM: "വെള്ള|വെളുത്ത|വൈറ്റ്",
+    },
+    "black": {
+        Language.HINDI: "काल|ब्लैक", Language.TAMIL: "கருப்பு|கறுப்பு|பிளாக்|ப்ளாக்",
+        Language.TELUGU: "నల్ల|నలుపు|బ్లాక్", Language.KANNADA: "ಕಪ್ಪು|ಬ್ಲ್ಯಾಕ್|ಬ್ಲಾಕ್",
+        Language.MALAYALAM: "കറുത്ത|കറുപ്പ|ബ്ലാക്ക്",
+    },
+}
+
+
+def colour_warnings(cue: str, text: str, language: Language) -> list[str]:
+    """Colours that cannot be seen in the translation. Only a warning: the list has gaps."""
+    text = unicodedata.normalize("NFC", text)
+    return [
+        f"Check the colour “{colour}” in the {language.name.title()} cue."
+        for colour, words in COLOUR_WORDS.items()
+        if re.search(rf"\b{colour}\b", cue, re.I)
+        and not re.search(unicodedata.normalize("NFC", words[language]), text)
+    ]
 
 
 # Mayura has turned "stop" into "don't stop" in real Tamil, Hindi and Kannada responses.
@@ -36,6 +89,73 @@ def check_not_negative(text: str, language: Language) -> None:
             f"{language.name.title()} translation added a negative instruction. "
             "Please review the route."
         )
+
+
+# How each side and turn number may appear, including the English word in native script.
+# Tamil has its own checks below. Have native speakers review these.
+DIRECTION_WORDS = {
+    Language.HINDI: {
+        "left": r"(?<![ऀ-ॿ])बा[ँं]?(?:ए[ँं]?|ई[ँं]|य[ेी][ँं]?|या[ँं])(?![ऀ-ॿ])|लेफ़?्ट|उल्?टे हाथ",
+        "right": r"(?<![ऀ-ॿ])दा[ँं]?(?:ए[ँं]?|ई[ँं]|य[ेी][ँं]?|या[ँं])(?![ऀ-ॿ])|दाहिन|राइट|सीधे हाथ",
+        "first": "पहल|फ़?र्स्ट",
+        "second": "दूसर|सेकंड|सेकेंड",
+        "third": "तीसर|थर्ड",
+        "fourth": "चौथ|फ़?ोर्थ",
+        "fifth": "पाँचव|पांचव|फ़?िफ़?्थ",
+    },
+    Language.TELUGU: {
+        "left": "ఎడమ|లెఫ్ట్",
+        "right": r"(?<![ఀ-౿])కుడి|రైట్",
+        "first": "మొదటి|ఫస్ట్",
+        "second": "రెండవ|రెండో|సెకండ్",
+        "third": "మూడవ|మూడో|థర్డ్",
+        "fourth": "నాలుగవ|నాలుగో|ఫోర్త్",
+        "fifth": "ఐదవ|ఐదో|ఫిఫ్త్",
+    },
+    Language.KANNADA: {
+        "left": r"(?<![ಀ-೿])ಎಡ|ಲೆಫ್ಟ್",
+        # Not the start of "bulb".
+        "right": r"(?<![ಀ-೿])ಬಲ(?!್)|ರೈಟ್",
+        "first": "ಮೊದಲ|ಫಸ್ಟ್",
+        "second": "ಎರಡನ|ಸೆಕೆಂಡ್",
+        "third": "ಮೂರನ|ಥರ್ಡ್",
+        "fourth": "ನಾಲ್ಕನ|ಫೋರ್ತ್",
+        "fifth": "ಐದನ|ಫಿಫ್ತ್",
+    },
+    Language.MALAYALAM: {
+        "left": "ഇടത|ലെഫ്റ്റ്",
+        "right": "വലത|റൈറ്റ്",
+        "first": "ആദ്യ|ഒന്നാ|ഫസ്റ്റ്",
+        "second": "രണ്ടാ|സെക്കൻഡ്|സെക്കന്റ്",
+        "third": "മൂന്നാ|തേർഡ്",
+        "fourth": "നാലാ|ഫോർത്ത്",
+        "fifth": "അഞ്ചാ|ഫിഫ്ത്ത്",
+    },
+}
+
+
+def sides_in(cue: str) -> set[str]:
+    return set(re.findall(r"\b(left|right)\b", FILLER_RIGHT.sub("", cue).casefold()))
+
+
+def check_directions(cue: str, text: str, language: Language) -> None:
+    """Block a translation that lost or flipped a side, or changed which turn to take."""
+    text = unicodedata.normalize("NFC", text)
+    sides = sides_in(cue)
+    for word, pattern in DIRECTION_WORDS.get(language, {}).items():
+        found = re.search(unicodedata.normalize("NFC", pattern), text)
+        expected = word in sides or (
+            word not in ("left", "right") and re.search(rf"\b{word}\b", cue, re.I)
+        )
+        if expected and not found:
+            raise WrongInstruction(
+                f"{language.name.title()} translation could not verify “{word}”. "
+                "Review the directions."
+            )
+        if found and word in ("left", "right") and not expected:
+            raise WrongInstruction(
+                f"{language.name.title()} translation added “{word}”. Review the directions."
+            )
 
 
 def source_wordings(cue: str, language: Language) -> tuple[str, str]:
@@ -92,7 +212,7 @@ async def translate_cues(
             )
         async with client("Translation") as api:
 
-            async def request_translation(cue: str, source: str) -> str:
+            async def request_translation(cue: str, source: str, names: dict[str, str]) -> str:
                 result = await api.text.translate(
                     input=source,
                     source_language_code=source_language.value,
@@ -103,23 +223,49 @@ async def translate_cues(
                     numerals_format="international",
                 )
                 text = result.translated_text.strip()
-                if not text or re.findall(r"\d+", cue) != re.findall(r"\d+", text):
+                numbers = re.findall(r"\d+", text)
+                # Word order differs between languages, so names may legitimately swap places.
+                if sorted(n for n in numbers if n in names) != sorted(names):
+                    raise LostName("Translation lost a shop or building name.")
+                if not text or [n for n in re.findall(r"\d+", cue) if n not in names] != [
+                    n for n in numbers if n not in names
+                ]:
                     raise SarvamError("Translation lost a number or cue. Review the directions.")
                 check_not_negative(text, target_language)
+                check_directions(cue, text, target_language)
                 if target_language == Language.TAMIL:
                     check_tamil_cue(cue, text)
                 return text
 
-            async def translate(cue: str) -> str:
+            async def translate(cue: str, names: dict[str, str]) -> str:
                 source, alternative = source_wordings(cue, target_language)
                 try:
-                    return await request_translation(cue, source)
+                    return await request_translation(cue, source, names)
                 except WrongInstruction:
-                    return await request_translation(cue, alternative)
+                    return await request_translation(cue, alternative, names)
 
-            translated = await asyncio.gather(*(translate(cue) for cue in cues))
+            async def translate_locked(cue: str) -> tuple[str, list[str]]:
+                locked, names = lock_names(cue)
+                try:
+                    text = await translate(locked, names)
+                    warnings = colour_warnings(locked, text, target_language)
+                    if len(sides_in(locked)) == 2:
+                        warnings.append(
+                            "This cue has both a left and a right. Check they are not swapped."
+                        )
+                    return restore_names(text, names), warnings
+                except LostName:
+                    text = await translate(cue, {})
+                    listed = ", ".join(f"“{name}”" for name in names.values())
+                    return text, [
+                        f"Could not keep {listed} word for word. Listen before the rider starts.",
+                        *colour_warnings(locked, text, target_language),
+                    ]
+
+            translated = await asyncio.gather(*(translate_locked(cue) for cue in cues))
             return TranslationResult(
-                translated_cues=translated,
+                translated_cues=[text for text, _ in translated],
+                warnings=[warning for _, warnings in translated for warning in warnings],
                 source_language=source_language,
                 target_language=target_language,
                 provider="mayura:v1",

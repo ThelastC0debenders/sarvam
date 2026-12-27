@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from datetime import datetime
 import io
 import json
 import sqlite3
@@ -17,16 +18,23 @@ from config import settings
 import db
 from main import app
 from services.commands import parse_command
+from services.contact import international
+from services.light import IST, period_at
+from services.names import lock_names, restore_names
 from services.translate import (
     WrongInstruction,
+    check_directions,
     check_not_negative,
     check_tamil_cue,
+    colour_warnings,
     translate_cues,
 )
+from services.voice_agent import receive_outcome
 from services.sarvam import SarvamError
 from services.route_draft import parse_draft
-from models import Language
-from utils.mock_data import SCENARIOS
+from models import CallOutcome, Language
+from utils.mock_data import CUE_TEMPLATES, SCENARIOS
+from utils.prompts import NIGHT_HINTS, NOISY_QUESTIONS
 
 
 def wav_bytes():
@@ -35,6 +43,13 @@ def wav_bytes():
         wav.setparams((1, 2, 16000, 0, "NONE", ""))
         wav.writeframes(bytes(3200))
     return data.getvalue()
+
+
+def kannada(text):
+    """A stand-in translation that keeps the words the direction checks look for."""
+    for english, native in {"second": "ಎರಡನೇ", "left": "ಎಡ", "right": "ಬಲ"}.items():
+        text = text.replace(english, native)
+    return "ಕನ್ನಡ " + text
 
 
 TRANSCRIPT = "Bus stop se green medical cross karo. First nahi, second left. Right pe blue gate."
@@ -131,6 +146,77 @@ class DirectionChecks(unittest.TestCase):
         self.assertIsNone(draft.landmarks[2].destination_side)
 
 
+class Helpers(unittest.TestCase):
+    def test_sides_and_turn_numbers_must_survive_translation(self):
+        cue = "Take the second left"
+        for language, right, flipped, wrong_turn in (
+            (Language.KANNADA, "ಎರಡನೇ ಎಡ ತಿರುವು ತೆಗೆದುಕೊಳ್ಳಿ", "ಎರಡನೇ ಬಲ ತಿರುವು ತೆಗೆದುಕೊಳ್ಳಿ", "ಮೂರನೇ ಎಡ ತಿರುವು ತೆಗೆದುಕೊಳ್ಳಿ"),
+            (Language.HINDI, "दूसरा बायाँ मोड़ लें", "दूसरा दायाँ मोड़ लें", "तीसरा बायाँ मोड़ लें"),
+            (Language.TELUGU, "రెండవ ఎడమ మలుపు తీసుకోండి", "రెండవ కుడి మలుపు తీసుకోండి", "మూడవ ఎడమ మలుపు తీసుకోండి"),
+            (Language.MALAYALAM, "രണ്ടാമത്തെ ഇടത്തോട്ട് തിരിയുക", "രണ്ടാമത്തെ വലത്തോട്ട് തിരിയുക", "മൂന്നാമത്തെ ഇടത്തോട്ട് തിരിയുക"),
+        ):
+            with self.subTest(language=language):
+                check_directions(cue, right, language)
+                for wrong in (flipped, wrong_turn, "Take the second left"):
+                    with self.assertRaises(WrongInstruction):
+                        check_directions(cue, wrong, language)
+
+    def test_direction_words_in_everyday_forms(self):
+        for language, cue, text in (
+            (Language.HINDI, "Turn left at the temple", "मंदिर से बाईं ओर मुड़ें"),
+            (Language.HINDI, "Turn left at the temple", "मंदिर से बाएं मुड़िए"),
+            (Language.HINDI, "Turn right at the temple", "मंदिर से दाहिने मुड़ें"),
+            (Language.HINDI, "Turn right at the temple", "मंदिर से राइट लीजिए"),
+            (Language.HINDI, "Go past the bypass", "बाईपास के आगे जाएँ"),
+            (Language.KANNADA, "Stop at blue gate on right", "ಬಲಗಡೆ ಇರುವ ನೀಲಿ ಗೇಟ್ ಬಳಿ ನಿಲ್ಲಿ"),
+            (Language.KANNADA, "Turn left at the shop", "ಅಂಗಡಿ ಬಳಿ ಲೆಫ್ಟ್ ತಗೊಳ್ಳಿ"),
+            (Language.KANNADA, "Stop near the bulb", "ಬಲ್ಬ್ ಹತ್ತಿರ ನಿಲ್ಲಿ"),
+            (Language.TELUGU, "Turn right at the bank", "బ్యాంకు దగ్గర కుడివైపు తిరగండి"),
+            (Language.MALAYALAM, "Turn right at the bank", "ബാങ്കിന്റെ അടുത്ത് വലതുവശത്തേക്ക് തിരിയുക"),
+            (Language.KANNADA, "Stop right behind the fountain", "ಕಾರಂಜಿ ಹಿಂದೆ ನಿಲ್ಲಿ"),
+        ):
+            with self.subTest(text=text):
+                check_directions(cue, text, language)
+        with self.assertRaises(WrongInstruction):  # A side nobody mentioned.
+            check_directions("Stop at the blue gate", "ಬಲಗಡೆ ನೀಲಿ ಗೇಟ್ ಬಳಿ ನಿಲ್ಲಿ", Language.KANNADA)
+
+    def test_demo_cues_pass_the_direction_checks(self):
+        for template in CUE_TEMPLATES.values():
+            for language in Language:
+                with self.subTest(language=language, cue=template[Language.ENGLISH]):
+                    check_directions(template[Language.ENGLISH], template[language], language)
+
+    def test_names_are_locked_and_restored(self):
+        for cue, locked in {
+            "Turn left at Apollo Pharmacy": "Turn left at 7001",
+            "Pass Ganesh Mandir and Apollo Pharmacy": "Pass 7001 and 7002",
+            "Stop at Gate A on right": "Stop at 7001 on right",
+            "Turn left at the red gate": "Turn left at the red gate",
+            "TAKE THE SECOND LEFT": "TAKE THE SECOND LEFT",
+            "Stop at Block 7001": "Stop at 7002",
+        }.items():
+            with self.subTest(cue=cue):
+                text, names = lock_names(cue)
+                self.assertEqual(text, locked)
+                self.assertEqual(restore_names(text, names), cue)
+
+    def test_missing_colour_is_flagged(self):
+        self.assertFalse(colour_warnings("Stop at blue gate", "ನೀಲಿ ಗೇಟ್ ಬಳಿ ನಿಲ್ಲಿ", Language.KANNADA))
+        self.assertFalse(colour_warnings("Stop at white gate", "सफ़ेद गेट पर रुकें", Language.HINDI))
+        self.assertTrue(colour_warnings("Stop at blue gate", "ಕೆಂಪು ಗೇಟ್ ಬಳಿ ನಿಲ್ಲಿ", Language.KANNADA))
+
+    def test_night_runs_from_half_past_six_to_six(self):
+        for clock, light in (("05:59", "night"), ("06:00", "day"), ("18:29", "day"), ("18:30", "night")):
+            hour, minute = map(int, clock.split(":"))
+            moment = datetime(2026, 12, 27, hour, minute, tzinfo=IST)
+            self.assertEqual(period_at(moment), light, clock)
+
+    def test_phone_numbers(self):
+        for phone in ("+91 90000-00077", "090000 00077", "9000000077", "919000000077"):
+            self.assertEqual(international(phone), "+919000000077")
+        self.assertIsNone(international("12345678"))
+
+
 class Pipeline(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(TemporaryDirectory())
@@ -141,8 +227,23 @@ class Pipeline(unittest.TestCase):
                 use_mock_sarvam=False,
                 mock_latency_seconds=0,
                 sarvam_api_key="test-only",
+                light_mode="day",
+                min_snr_db=8,
+                voice_agent_api_key="calls-only",
+                voice_agent_org_id="org",
+                voice_agent_workspace_id="space",
+                voice_agent_app_id="agent",
+                voice_agent_app_version=1,
+                voice_agent_connection_id="line",
+                voice_agent_phone_number="+918000000000",
+                public_base_url="https://example.test",
+                call_retry_seconds=0,
+                call_timeout_seconds=5,
             )
         )
+        self.calls = []
+        self.outcomes = iter(())
+        self.kannada = kannada
         self.steps = [step.copy() for step in STEPS]
         self.question = ""
         self.fail_audio = False
@@ -178,6 +279,15 @@ class Pipeline(unittest.TestCase):
     def respond(self, request):
         path = request.url.path
         self.paths.append(path)
+        if path.endswith("/outbounds"):
+            self.assertEqual(request.headers["x-api-key"], "calls-only")
+            call = json.loads(request.content)
+            self.calls.append(call)
+            outcome = next(self.outcomes)
+            if outcome:
+                token = call["webhook_config"]["url"].rsplit("/", 1)[1]
+                self.assertTrue(receive_outcome(token, CallOutcome(**outcome)))
+            return httpx.Response(200, json={"attempt_id": "attempt"})
         self.assertEqual(request.headers["api-subscription-key"], "test-only")
         if path == "/speech-to-text":
             self.assertIn(b"codemix", request.content)
@@ -224,7 +334,7 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(data["target_language_code"], "kn-IN")
             return httpx.Response(
                 200,
-                json={"source_language_code": "en-IN", "translated_text": "ಕನ್ನಡ " + data["input"]},
+                json={"source_language_code": "en-IN", "translated_text": self.kannada(data["input"])},
             )
         self.assertEqual(path, "/text-to-speech")
         self.assertEqual(data["speaker"], "chaitra_kn_conversation")
@@ -451,6 +561,188 @@ class Pipeline(unittest.TestCase):
         self.assertFalse(helped["help_requested"])
         self.assertTrue(helped["cues"][0]["clarified"])
         self.assertFalse(self.paths)
+
+    def record(self, name="directions.webm", **extra):
+        files = {"audio": (name, b"fixture", "application/octet-stream")}
+        return self.api.post(self.path + "/simulate-call", files=files, data=extra)
+
+    def dial(self, *outcomes, **changes):
+        """Call a customer. Each outcome is a webhook payload, or None if none arrives."""
+        self.path = self.create(**{"customer_phone": "+91 90000 00077"} | changes)["path"]
+        self.outcomes = iter(outcomes)
+        response = self.api.post(self.path + "/call")
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(response.json()["status"], "CALLING_CUSTOMER")
+        return self.api.get(self.path).json()
+
+    def test_missed_calls_retry_once_then_ask_for_a_voice_note(self):
+        silent = {"status": "connected", "duration": 4, "interaction_transcript": [
+            {"role": "agent", "en_text": "Hello"}
+        ]}
+        missed = self.dial({"status": "busy"}, silent)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[0]["user_config"], {"user_phone_number": "+919000000077"})
+        self.assertEqual(missed["status"], "AWAITING_VOICE_NOTE")
+        statuses = [a["status"] for a in missed["trace"]["CALLING"]["output"]["attempts"]]
+        self.assertEqual(statuses, ["busy", "no_answer"])
+        self.assertTrue(
+            missed["voice_note"]["whatsapp_url"].startswith("https://wa.me/919000000077?text=")
+        )
+        self.assertEqual(self.api.post(self.path + "/start").status_code, 409)
+        reply = self.record("PTT-20261227.ogg").json()
+        self.assertEqual(reply["status"], "AWAITING_CONFIRMATION")
+        self.assertIsNone(reply["voice_note"])
+        self.assertEqual(reply["trace"]["CALLING"]["output"], {"source": "voice_note"})
+
+    def test_answered_retry_becomes_a_draft(self):
+        turns = [
+            {"role": "agent", "en_text": "Where should the rider start?"},
+            {"role": "user", "en_text": TRANSCRIPT},
+        ]
+        draft = self.dial(
+            {"status": "no_answer"},
+            {"status": "connected", "duration": 31.6, "interaction_transcript": turns},
+        )
+        self.assertEqual(draft["status"], "AWAITING_CONFIRMATION")
+        self.assertEqual((draft["transcript"], draft["call_duration_seconds"]), (TRANSCRIPT, 32))
+        self.assertEqual(self.confirm(draft).status_code, 200)
+
+    def test_unknown_outcome_is_never_redialled(self):
+        settings.call_timeout_seconds = 0.01
+        self.assertEqual(self.dial(None)["status"], "AWAITING_VOICE_NOTE")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_open_question_survives_missed_calls(self):
+        self.path = self.create(customer_phone="+91 90000 00077")["path"]
+        self.question, self.steps = "Kaunsi left?", []
+        self.submit("Green medical")
+        self.outcomes = iter(({"status": "failed"}, {"status": "failed"}))
+        self.api.post(self.path + "/call")
+        opening = self.calls[0]["app_config"]["app_overrides"]["initial_bot_message"]
+        self.assertEqual(opening, "Kaunsi left?")
+        missed = self.api.get(self.path).json()
+        self.assertIn("Kaunsi left?", missed["voice_note"]["message"])
+        self.question, self.steps = "", STEPS
+        reply = self.record("reply.ogg", reply_to=missed["revision"]).json()
+        self.assertTrue(reply["transcript"].startswith("Green medical\n"))
+
+    def test_calls_that_must_not_be_placed(self):
+        self.assertEqual(self.api.post(self.path + "/call").status_code, 409)  # Sample number.
+        self.path = self.create(customer_phone="+91 90000 00077")["path"]
+        settings.public_base_url = ""
+        self.assertEqual(self.api.post(self.path + "/call").status_code, 409)
+        self.assertFalse(self.calls)
+        stray = self.api.post("/api/webhooks/calls/guess", json={"status": "connected"})
+        self.assertEqual(stray.status_code, 404)
+
+    def test_mock_customer_who_does_not_answer(self):
+        settings.use_mock_sarvam = True
+        scenario = next(s for s in SCENARIOS if s.dial)
+        self.path = self.create(**scenario.session.model_dump(mode="json"))["path"]
+        self.api.post(self.path + "/call")
+        missed = self.api.get(self.path).json()
+        self.assertEqual(missed["status"], "AWAITING_VOICE_NOTE")
+        self.assertIsNone(missed["voice_note"]["whatsapp_url"])
+        self.assertEqual(self.record("reply.ogg").json()["status"], "READY_FOR_RIDER")
+        self.assertFalse(self.paths)
+
+    def test_noise_asks_for_the_missing_part_then_offers_a_voice_note(self):
+        settings.use_mock_sarvam = True
+        first = self.record(snr_db=3).json()
+        self.assertEqual(first["follow_up_question"], NOISY_QUESTIONS[Language.HINDI])
+        self.assertEqual((first["noisy_recordings"], first["voice_note"]), (1, None))
+        second = self.record(snr_db=3, reply_to=first["revision"]).json()
+        self.assertEqual(second["status"], "NEEDS_CLARIFICATION")
+        self.assertTrue(second["voice_note"]["message"])
+        ready = self.submit("Go straight past the ATM. Turn left at the temple. Stop near the blue gate.")
+        self.assertEqual(ready.json()["status"], "READY_FOR_RIDER")
+        self.assertEqual(ready.json()["noisy_recordings"], 0)
+
+    def test_noise_and_night_reach_the_extractor(self):
+        self.record(snr_db=30)
+        self.assertNotIn("background noise", self.prompts[-1])
+        self.assertNotIn("It is dark", self.prompts[-1])
+        settings.light_mode = "night"
+        self.record(snr_db=3)
+        self.assertIn("background noise", self.prompts[-1])
+        self.assertIn("It is dark", self.prompts[-1])
+        self.assertEqual(self.record(snr_db="nan").status_code, 422)
+
+    def test_silent_recordings_count_as_noisy(self):
+        self.spoken = ""
+        for count in (1, 2):
+            self.assertEqual(self.record().status_code, 502)
+            session = self.api.get(self.path).json()
+            self.assertEqual((session["status"], session["noisy_recordings"]), ("CREATED", count))
+        self.assertTrue(session["voice_note"])
+
+    def test_day_and_night_routes_are_cached_apart(self):
+        self.confirm(self.submit().json())
+        settings.light_mode = "night"
+        night = self.create()
+        self.assertEqual((night["cache_hit"], night["light"]), (False, "night"))
+        self.path = night["path"]
+        self.confirm(self.submit().json())
+        self.assertTrue(self.create()["cache_hit"])
+        settings.light_mode = "day"
+        self.assertTrue(self.create()["cache_hit"])
+        self.api.post(self.path + "/clarify")  # One failure removes both.
+        self.assertFalse(self.create()["cache_hit"])
+
+    def test_mock_asks_for_a_lit_landmark_after_dark(self):
+        settings.use_mock_sarvam, settings.light_mode = True, "night"
+        dark = self.submit(SCENARIOS[0].transcript).json()
+        self.assertEqual(dark["follow_up_question"], NIGHT_HINTS[Language.HINDI])
+        lit = self.submit("ATM ke paas", reply_to=dark["revision"]).json()
+        self.assertEqual(lit["status"], "READY_FOR_RIDER")
+        self.assertTrue(self.create()["cache_hit"])
+
+    def test_names_survive_translation_or_are_flagged(self):
+        self.steps[0].update(name="Apollo Pharmacy", cue="From bus stop pass Apollo Pharmacy")
+        route = self.confirm(self.submit().json()).json()
+        self.assertIn("Apollo Pharmacy", route["cues"][0]["text"])
+        self.assertNotIn("7001", route["cues"][0]["text"])
+        self.kannada = lambda text: kannada(text).replace("7001", "")
+        route = self.confirm(self.submit().json()).json()
+        self.assertEqual(route["status"], "READY_FOR_RIDER")
+        self.assertIn("Apollo Pharmacy", route["trace"]["TRANSLATION"]["output"]["warnings"][0])
+
+    def test_flipped_turn_is_retried_then_blocked(self):
+        draft = self.submit().json()
+        self.kannada = lambda text: kannada(text).replace("ಎಡ", "ಬಲ")
+        blocked = self.confirm(draft)
+        self.assertEqual(blocked.status_code, 502)
+        self.assertIn("left", blocked.json()["detail"])
+        self.assertEqual(self.paths.count("/text-to-speech"), 0)
+        restored = self.api.get(self.path).json()
+        self.assertEqual((restored["status"], restored["cues"]), ("AWAITING_CONFIRMATION", []))
+        # Only the first wording is wrong, so the second is used.
+        self.kannada = lambda text: kannada(text).replace(
+            "ಎಡ", "ಎಡ" if "Please" in text else "ಬಲ"
+        )
+        route = self.confirm(restored).json()
+        self.assertEqual(route["status"], "READY_FOR_RIDER")
+        self.assertIn("ಎಡ", route["cues"][1]["text"])
+
+    def test_old_cache_is_tagged_by_the_time_it_was_saved(self):
+        with db.connect() as connection:
+            connection.execute("DROP TABLE landmark_cache")
+            connection.execute(
+                "CREATE TABLE landmark_cache (building_name TEXT NOT NULL, pin_code TEXT NOT NULL, "
+                "provider TEXT NOT NULL, cues TEXT NOT NULL, original_language TEXT NOT NULL, "
+                "confidence REAL NOT NULL, hit_count INTEGER NOT NULL DEFAULT 0, "
+                "cached_at TEXT NOT NULL, PRIMARY KEY (building_name, pin_code, provider))"
+            )
+            for name, saved in (("noon", "06:30"), ("evening", "15:30")):  # UTC
+                connection.execute(
+                    "INSERT INTO landmark_cache VALUES (?, '', 'sarvam', '[]', 'hi-IN', 1, 4, ?)",
+                    (name, f"2026-12-26T{saved}:00+00:00"),
+                )
+        db.init_db()
+        db.init_db()
+        self.assertEqual(db.get_cached_route("noon", "", "sarvam", "day")["hit_count"], 4)
+        self.assertIsNone(db.get_cached_route("noon", "", "sarvam", "night"))
+        self.assertTrue(db.get_cached_route("evening", "", "sarvam", "night"))
 
     def test_existing_database_gains_new_columns(self):
         with db.connect() as connection:

@@ -91,7 +91,7 @@ export default function JourneyBar({ session, baseline }) {
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 empty:hidden">
         {session.cache_hit && (
           <span className="rounded-full bg-black px-3 py-1 text-xs font-semibold text-white">
-            0 calls needed • Cached Landmark
+            0 calls needed • Cached Landmark • {session.light === 'night' ? 'Night' : 'Day'} verified
           </span>
         )}
         <TimeSaved session={session} baseline={baseline} />

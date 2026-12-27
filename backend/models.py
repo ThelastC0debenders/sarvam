@@ -21,6 +21,7 @@ class SessionStatus(StrEnum):
     CALLING_CUSTOMER = "CALLING_CUSTOMER"
     EXTRACTING_LANDMARKS = "EXTRACTING_LANDMARKS"
     TRANSLATING_CUES = "TRANSLATING_CUES"
+    AWAITING_VOICE_NOTE = "AWAITING_VOICE_NOTE"
     NEEDS_CLARIFICATION = "NEEDS_CLARIFICATION"
     AWAITING_CONFIRMATION = "AWAITING_CONFIRMATION"
     READY_FOR_RIDER = "READY_FOR_RIDER"
@@ -56,11 +57,28 @@ class CueAction(StrEnum):
 
 class CallResult(BaseModel):
     call_id: str
-    status: Literal["completed", "no_answer", "failed"]
+    # "unknown" means no outcome arrived in time, so the call may still be going on.
+    status: Literal["completed", "no_answer", "busy", "failed", "unknown"]
     duration_seconds: int
     agent_prompt: str
     agent_closing: str
+    transcript: str | None = None
+    failure_reason: str | None = None
     provider: str
+
+
+class CallTurn(BaseModel):
+    role: str
+    en_text: str | None = None
+
+
+class CallOutcome(BaseModel):
+    """The parts of Sarvam's instant outbound webhook that GaliGuide uses."""
+
+    status: Literal["connected", "no_answer", "busy", "failed"]
+    duration: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    failure_reason: str | None = None
+    interaction_transcript: list[CallTurn] | None = None
 
 
 class TranscriptResult(BaseModel):
@@ -105,6 +123,8 @@ class TranslationResult(BaseModel):
     source_language: Language
     target_language: Language
     provider: str
+    # Shown to dispatch. The cue is usable but a name or colour may have changed.
+    warnings: list[str] = []
 
 
 class AudioResult(BaseModel):
@@ -180,6 +200,10 @@ class SessionSummary(SessionCreate):
     pushback_count: int
     cache_hit: bool
     help_requested: bool
+    # Noisy recordings in a row. Clean directions reset it.
+    noisy_recordings: int
+    # When the current directions were collected or served.
+    light: Literal["day", "night"]
     current_cue_index: int
     repeat_count: int
     clarify_count: int
@@ -194,6 +218,13 @@ class SessionSummary(SessionCreate):
     cues_ready_at: str | None
 
 
+class VoiceNoteRequest(BaseModel):
+    message: str
+    # Missing in mock mode and for the sample phone numbers.
+    whatsapp_url: str | None
+    sms_url: str | None
+
+
 class SessionDetail(SessionSummary):
     transcript: str | None
     pipeline_stage: PipelineStage | None
@@ -201,6 +232,7 @@ class SessionDetail(SessionSummary):
     landmarks: list[LandmarkOut]
     cues: list[CueOut]
     events: list[EventOut]
+    voice_note: VoiceNoteRequest | None = None
 
 
 class CurrentCue(BaseModel):
@@ -239,3 +271,5 @@ class Scenario(BaseModel):
     description: str
     session: SessionCreate
     transcript: str
+    # Start by calling the customer instead of submitting the transcript.
+    dial: bool = False

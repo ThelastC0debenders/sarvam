@@ -186,6 +186,16 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
   if (isDraft(session.status)) {
     return <Message title="Waiting for confirmation" detail={session.fallback_reason || 'Review the route before starting.'} action="REVIEW DIRECTIONS" onAction={() => goTo('call')} />
   }
+  if (session.status === 'AWAITING_VOICE_NOTE') {
+    return (
+      <Message
+        title="Waiting for the customer"
+        detail="They missed our calls. Dispatch is asking for a voice note."
+        action="OPEN DIRECTIONS"
+        onAction={() => goTo('call')}
+      />
+    )
+  }
   if (session.status === 'CREATED') {
     return (
       <Message

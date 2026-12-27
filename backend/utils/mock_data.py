@@ -1,7 +1,8 @@
 """Demo scenarios plus the small vocabulary the mock LLM and translator share.
 
 The regional-language strings are demo copy: have native speakers review them before
-real riders hear them. Real Sarvam adapters need nothing here except SCENARIOS.
+real riders hear them. Live mode uses only SCENARIOS and the AGENT_ strings from here,
+plus LANDMARKS and COLOURS to tell everyday words from names.
 """
 
 from models import CueAction, Language, Scenario, SessionCreate
@@ -73,6 +74,25 @@ SCENARIOS = [
         ),
     ),
     Scenario(
+        id="no-answer",
+        title="Customer does not answer",
+        description="Two missed calls, then a voice note request",
+        session=SessionCreate(
+            order_id="GG-1048",
+            customer_name="Farah Khan",
+            customer_phone="+91 90000 00009",
+            customer_language=HI,
+            rider_name="Selvam",
+            rider_language=TA,
+            raw_address="Flat 11, Sunrise Towers, Sector 50, Noida",
+        ),
+        transcript=(
+            "Bus stop se seedha aao. Phir medical store se left lena. "
+            "Uske baad petrol pump ke saamne ruk jana."
+        ),
+        dial=True,
+    ),
+    Scenario(
         id="vague-directions",
         title="Vague directions",
         description="No usable landmarks, so the fallback flag is raised",
@@ -91,6 +111,9 @@ SCENARIOS = [
         ),
     ),
 ]
+
+# The mock never answers calls to this number, written as services.contact normalises it.
+UNREACHABLE_PHONE = "+919000000009"
 
 # What the mock STT "hears" for an uploaded file, by customer language.
 STT_SAMPLES = {

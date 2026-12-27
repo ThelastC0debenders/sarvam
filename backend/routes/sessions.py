@@ -15,7 +15,9 @@ from fastapi import (
 import db
 from config import settings
 from services.sarvam import configured
+from services.voice_agent import calls_configured, receive_outcome
 from models import (
+    CallOutcome,
     CurrentCue,
     Language,
     Metrics,
@@ -30,7 +32,8 @@ from utils.mock_data import SCENARIOS
 
 router = APIRouter(prefix="/api")
 
-AUDIO_EXTENSIONS = {".wav", ".mp3", ".webm", ".mp4"}
+# WhatsApp voice notes arrive as .ogg or .opus.
+AUDIO_EXTENSIONS = {".wav", ".mp3", ".webm", ".mp4", ".m4a", ".ogg", ".opus"}
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
 
@@ -39,11 +42,13 @@ MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
 
 @router.get("/mode")
-async def mode() -> dict[str, bool | int]:
+async def mode() -> dict[str, bool | int | float]:
     return {
         "mock": settings.use_mock_sarvam,
         "configured": configured(),
         "baseline_call_seconds": settings.baseline_call_seconds,
+        "calls": settings.use_mock_sarvam or calls_configured(),
+        "min_snr_db": settings.min_snr_db,
     }
 
 
@@ -94,7 +99,8 @@ async def list_scenarios() -> Any:
             ),
             transcript="From the bus stop, turn left at the red gate. Go straight past the temple. Stop opposite the medical shop.",
         ),
-        *SCENARIOS,
+        # Sample numbers are never dialled outside mock mode.
+        *(scenario for scenario in SCENARIOS if not scenario.dial),
     ]
 
 
@@ -120,13 +126,28 @@ async def get_session(session_id: str) -> Any:
 async def read_audio(audio: UploadFile) -> tuple[bytes, str]:
     filename = audio.filename or ""
     if Path(filename).suffix.lower() not in AUDIO_EXTENSIONS:
-        raise HTTPException(415, "Use WAV, MP3, WebM or MP4 audio")
+        raise HTTPException(415, "Use WAV, MP3, WebM, MP4, M4A or OGG audio")
     data = await audio.read(MAX_AUDIO_BYTES + 1)
     if not data:
         raise HTTPException(422, "Audio file is empty")
     if len(data) > MAX_AUDIO_BYTES:
         raise HTTPException(413, "Audio file is larger than 10 MB")
     return data, filename
+
+
+@router.post("/sessions/{session_id}/call", response_model=SessionDetail, status_code=202)
+async def call_customer(session_id: str, background: BackgroundTasks) -> Any:
+    """Phone the customer. Progress and the outcome arrive as session updates."""
+    session = await orchestrator.claim_call(session_id)
+    background.add_task(orchestrator.call_customer, session)
+    return await orchestrator.broadcast(session_id)
+
+
+@router.post("/webhooks/calls/{token}", status_code=204)
+async def call_outcome(token: str, outcome: CallOutcome) -> None:
+    """Sarvam posts here when a call ends. The token is new for every call and works once."""
+    if not receive_outcome(token, outcome):
+        raise HTTPException(404, "No call is waiting for this outcome")
 
 
 @router.post("/sessions/{session_id}/simulate-call", response_model=SessionDetail)
@@ -137,6 +158,7 @@ async def simulate_call(
     customer_language: Annotated[Language | None, Form()] = None,
     rider_language: Annotated[Language | None, Form()] = None,
     reply_to: Annotated[int | None, Form(gt=0)] = None,
+    snr_db: Annotated[float | None, Form(ge=0, le=100, allow_inf_nan=False)] = None,
 ) -> Any:
     """Send either `transcript` or `audio` as multipart form data."""
     transcript = (transcript or "").strip() or None
@@ -156,6 +178,7 @@ async def simulate_call(
         customer_language=customer_language,
         rider_language=rider_language,
         reply_to=reply_to,
+        snr_db=snr_db,
     )
 
 

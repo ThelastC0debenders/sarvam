@@ -1,8 +1,21 @@
 import { useEffect, useState } from 'react'
 
-import { confirmRoute, simulateCall } from '../api/client.js'
+import { callCustomer, confirmRoute, simulateCall } from '../api/client.js'
+import QuickLandmarks from './QuickLandmarks.jsx'
+import VoiceNoteRequest from './VoiceNoteRequest.jsx'
 import VoiceRecorder from './VoiceRecorder.jsx'
+import { measureSnr } from '../utils/audioQuality.js'
 import { isDraft, isPipelineRunning, LANGUAGES } from '../utils/languages.js'
+
+const CALL_OUTCOMES = {
+  no_answer: 'no answer',
+  busy: 'busy or declined',
+  failed: 'could not connect',
+  unknown: 'outcome unknown',
+}
+
+const listAttempts = (attempts) =>
+  attempts.map(({ status }, index) => `Call ${index + 1}: ${CALL_OUTCOMES[status]}`).join(' · ')
 
 function Bubble({ from, lang, children }) {
   const isAgent = from === 'agent'
@@ -45,6 +58,8 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
       ? scenarios[0].transcript : '',
   )
   const [audio, setAudio] = useState(null)
+  // undefined while measuring, null when the browser cannot decode the file.
+  const [snrDb, setSnrDb] = useState(undefined)
   const [recording, setRecording] = useState(false)
   const [preview, setPreview] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -54,7 +69,15 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
     if (!audio) return
     const url = URL.createObjectURL(audio)
     setPreview(url)
-    return () => URL.revokeObjectURL(url)
+    let ignore = false
+    setSnrDb(undefined)
+    measureSnr(audio).then((value) => {
+      if (!ignore) setSnrDb(value)
+    })
+    return () => {
+      ignore = true
+      URL.revokeObjectURL(url)
+    }
   }, [audio])
 
   const inCall = busy || isPipelineRunning(session?.status)
@@ -84,9 +107,14 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
   const review = session.status === 'AWAITING_CONFIRMATION'
   const locked = inCall || completed || (session.status === 'NAVIGATING' && !session.help_requested)
   const disabled = locked || recording
-  const canCall = !disabled && (audio || transcript.trim())
-  const replyTo = draft ? session.revision : null
+  const canCall = !disabled && (audio ? snrDb !== undefined : transcript.trim())
   const question = session.follow_up_question
+  const missedCalls = session.status === 'AWAITING_VOICE_NOTE'
+  const replyTo = draft || (missedCalls && question) ? session.revision : null
+  const canDial = mode?.calls && (session.status === 'CREATED' || draft || missedCalls)
+  const noisyAudio = audio && snrDb != null && snrDb < mode?.min_snr_db
+  const attempts = calling?.output?.attempts ?? []
+  const retrySeconds = calling?.output?.retry_in_seconds
 
   async function confirm() {
     setBusy(true)
@@ -98,10 +126,17 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
     setBusy(false)
   }
 
-  async function placeCall() {
+  async function dial() {
+    setBusy(true)
+    const updated = await run(() => callCustomer(session.id))
+    if (updated) applySession(updated)
+    setBusy(false)
+  }
+
+  async function submitDirections(directions) {
     setBusy(true)
     const updated = await run(() =>
-      simulateCall(session.id, { transcript, audio, customerLanguage, riderLanguage, replyTo }),
+      simulateCall(session.id, { customerLanguage, riderLanguage, ...directions }),
     )
     if (updated) {
       applySession(updated)
@@ -111,7 +146,11 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
     setBusy(false)
   }
 
-  const callStatus = inCall ? `Processing · ${seconds}s` : mode?.mock ? 'Simulated call' : 'Route review'
+  const callStatus = inCall
+    ? retrySeconds != null
+      ? `No answer. Calling again in ${retrySeconds}s`
+      : `Processing · ${seconds}s`
+    : missedCalls ? 'Customer not reached' : mode?.mock ? 'Simulated call' : 'Route review'
 
   return (
     <div className="grid gap-6 lg:grid-cols-2">
@@ -136,6 +175,34 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
           <p className="text-sm text-neutral-600">Demo recordings use a sample transcript. Enable Sarvam in backend/.env to process your voice.</p>
         ) : (
           <p className="text-sm text-neutral-600">Use a recording under 30 seconds. Submitting sends it to Sarvam. No phone call is placed.</p>
+        )}
+        {canDial && (
+          <button type="button" className="btn-secondary w-full" disabled={disabled} onClick={dial}>
+            {question ? 'Call customer with this question' : missedCalls ? 'Call again' : 'Call customer'}
+            {mode.mock && ' (simulated)'}
+          </button>
+        )}
+        {session.light === 'night' && !completed && (
+          <p className="rounded-lg bg-neutral-100 px-3 py-2 text-sm">
+            It is after dark. Ask for something lit, such as an ATM board, street light or neon sign.
+          </p>
+        )}
+        {session.voice_note && !inCall && (
+          <VoiceNoteRequest
+            request={session.voice_note}
+            language={session.customer_language}
+            reason={
+              missedCalls
+                ? listAttempts(attempts)
+                : 'The last recordings were too noisy. Ask for a voice note from a quieter place, or use quick landmarks.'
+            }
+          />
+        )}
+        {session.voice_note && !missedCalls && !inCall && (
+          <QuickLandmarks
+            disabled={disabled}
+            onUse={(directions) => submitDirections({ transcript: directions })}
+          />
         )}
         {!audio && <VoiceRecorder disabled={locked} onBusy={setRecording} onRecorded={setAudio} />}
         {(!replyTo || mode?.mock) && <div>
@@ -185,7 +252,7 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
             Or upload a recording
             <input
               type="file"
-              accept=".wav,.mp3,.mp4,.webm"
+              accept=".wav,.mp3,.mp4,.m4a,.webm,.ogg,.opus"
               disabled={disabled}
               onChange={(event) => setAudio(event.target.files[0] ?? null)}
               className="mt-1 block w-full text-sm text-neutral-600 file:mr-3 file:rounded-lg file:border-0 file:bg-neutral-100 file:px-4 file:py-2 file:text-sm file:text-black"
@@ -193,7 +260,18 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
           </label>
         )}
         {audio && preview && <audio controls src={preview} className="w-full" />}
-        <button type="button" className="btn-primary w-full py-3" disabled={!canCall} onClick={placeCall}>
+        {noisyAudio && (
+          <p role="status" className="rounded-lg border border-black px-3 py-2 text-sm">
+            This recording has a lot of background noise. Record it again somewhere quieter if you
+            can. If you send it, GaliGuide will ask only for the part it missed.
+          </p>
+        )}
+        <button
+          type="button"
+          className="btn-primary w-full py-3"
+          disabled={!canCall}
+          onClick={() => submitDirections({ transcript, audio, snrDb, replyTo })}
+        >
           {inCall ? 'Processing…' : completed ? 'Delivered' : replyTo ? 'Submit update' : 'Process directions'}
         </button>
       </section>
@@ -234,6 +312,11 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
           )}
           {question && !inCall && (
             <Bubble from="agent" lang={session.customer_language}>{question}</Bubble>
+          )}
+          {review && session.noisy_recordings > 0 && !inCall && (
+            <p className="text-center text-sm font-semibold">
+              The recording was noisy. Read every step back to the customer.
+            </p>
           )}
           {review && extraction.output.is_ambiguous && !inCall && (
             <p className="text-center text-sm font-semibold">

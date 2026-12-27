@@ -1,12 +1,12 @@
 # GaliGuide
 
-GaliGuide turns local delivery directions into three short cues in the rider's language. This prototype accepts text and recordings in the browser. It does not dial phone numbers. Use it locally with fictional orders.
+GaliGuide turns local delivery directions into three short cues in the rider's language. This prototype accepts text and recordings in the browser. It dials customers only if you set up calls yourself. Use it locally with fictional orders.
 
 ## Try a delivery
 
 1. In Sarvam API mode select **Tamil to English** or **English to Tamil** in Dispatch to process a sample immediately. To record your own directions, create a delivery or open **Try Hindi to Kannada** and select your languages.
 2. In **Mock demo**, click **Process directions** to try the sample with browser speech. Mock recordings return preset text. To use your own speech, enable Sarvam below.
-3. In **Sarvam API** mode, select **Record directions**, speak for up to 29 seconds, stop, review your recording and select **Process directions**. Microphone access requires localhost, loopback or HTTPS. You can also type or upload WAV, MP3, WebM or MP4 (under 30 seconds, 10 MB maximum).
+3. In **Sarvam API** mode, select **Record directions**, speak for up to 29 seconds, stop, review your recording and select **Process directions**. Microphone access requires localhost, loopback or HTTPS. You can also type or upload WAV, MP3, WebM, MP4, M4A or OGG (under 30 seconds, 10 MB maximum).
 4. Answer the follow-up if the directions were vague. GaliGuide asks one question at most, then hands over to dispatch. Submit any corrections. Check the customer-language summary and the English steps, including the exact turn and entrance. Select **Confirm route and prepare audio**. The mock demo skips confirmation.
 5. Open Rider earbud, press **Start** and use **Next cue** and **Repeat**. Verify the output with a native speaker in a stationary test. Automatic location triggers are future work.
 
@@ -26,9 +26,30 @@ The last cue should identify the blue gate on the right as a stop. If a turn num
 
 Select **Turn on voice commands** first. Short sounds are then sent to Saaras, which uses credits. The microphone ignores sound while a cue plays. Equivalent words in the six languages are in `backend/services/commands.py`. Help pauses the rider and alerts Dispatch. Mock mode also replaces the cue after a simulated call.
 
+## When things go wrong
+
+| Problem | What GaliGuide does |
+| --- | --- |
+| Customer misses or rejects the call | Calls once more after 45 seconds, then shows a voice-note request in their language. Dispatch opens it in WhatsApp or SMS, presses send, and uploads the reply. |
+| Vague directions | Asks one follow-up question. **Call customer with this question** opens the call with it. |
+| Local shop names | Names are swapped for a number during translation and restored word for word. Dispatch sees a warning if a name or colour may have changed. |
+| Wrong turn in translation | Checks left, right and turn numbers up to fifth (in Tamil, only "second"). Rewords a failed cue once, then blocks the route for dispatch to review. |
+| Background noise | The browser measures each recording. A noisy one leads to a question about the missing part only. After two in a row, dispatch can ask for a voice note or pick quick landmarks. |
+| After dark (18:30 to 06:00 in India) | Asks for something lit, such as an ATM board. Day and night routes are saved separately. |
+
+To see these in mock mode, run **Customer does not answer**, or set `LIGHT_MODE=night`. The mock shortens the 45 seconds.
+
+### Real calls
+
+Calls are off by default. To turn them on, create an agent and phone line in [Sarvam Voice Agents](https://docs.sarvam.ai/voice-agents/quickstart) and fill in the `VOICE_AGENT_` values and `PUBLIC_BASE_URL` in `backend/.env`. Only call people who have agreed to it. The sample numbers are never dialled.
+
+- Sarvam reports each outcome to `PUBLIC_BASE_URL/api/webhooks/calls/{token}`. The rest of the API has no login, so expose only `/api/webhooks/`.
+- For noisy lines, set **Sound sensitivity** to Low and **Eagerness to respond** to Patient in the agent's [conversation settings](https://docs.sarvam.ai/voice-agents/build/conversation-settings). They cannot be set from this code.
+- Sarvam returns call transcripts in English only. Voicemail has no status of its own, so a call in which the customer says nothing counts as missed.
+
 ## Cached landmarks
 
-A confirmed route is saved in `landmark_cache`. A later delivery to the same full address skips the customer and goes straight to translation and audio. To share a route between flats, enter the same building and block plus PIN code on each delivery. A rider asking for help removes the saved route. **Update directions** replaces it once confirmed. Mock and Sarvam routes are kept apart.
+A confirmed route is saved in `landmark_cache`. A later delivery to the same full address skips the customer and goes straight to translation and audio. To share a route between flats, enter the same building and block plus PIN code on each delivery. A rider asking for help removes the saved route. **Update directions** replaces it once confirmed. Mock and Sarvam routes are kept apart, and so are day and night routes.
 
 ## Run locally
 
@@ -87,7 +108,9 @@ From `backend/`, run `.venv/bin/python -m unittest discover -s tests -v`. The te
 | POST | `/api/sessions` | Create a session |
 | GET | `/api/sessions` | List sessions |
 | GET | `/api/sessions/{id}` | Get a session with its cues, trace and events |
-| POST | `/api/sessions/{id}/simulate-call` | Process `transcript` or `audio` and optional `reply_to` draft revision |
+| POST | `/api/sessions/{id}/simulate-call` | Process `transcript` or `audio`, with optional `snr_db` and `reply_to` draft revision |
+| POST | `/api/sessions/{id}/call` | Call the customer, retry once, then ask for a voice note |
+| POST | `/api/webhooks/calls/{token}` | Receive a call outcome from Sarvam |
 | POST | `/api/sessions/{id}/confirm` | Submit the reviewed `revision` as JSON and generate clips |
 | GET | `/api/audio/{audio_id}` | Fetch a WAV clip |
 | GET | `/api/mode` | Mock flag and key presence |
@@ -104,7 +127,7 @@ From `backend/`, run `.venv/bin/python -m unittest discover -s tests -v`. The te
 | GET | `/health` | Health check |
 | WS | `/ws/sessions/{id}` | Live session updates |
 
-Live drafts pause at `NEEDS_CLARIFICATION` or `AWAITING_CONFIRMATION`. A stale confirmation is rejected. Successful generation transitions to `READY_FOR_RIDER`, then `NAVIGATING` and `COMPLETED`.
+Two missed calls lead to `AWAITING_VOICE_NOTE`. Live drafts pause at `NEEDS_CLARIFICATION` or `AWAITING_CONFIRMATION`. A stale confirmation is rejected. Successful generation transitions to `READY_FOR_RIDER`, then `NAVIGATING` and `COMPLETED`.
 
 ## Project structure
 
@@ -130,6 +153,8 @@ frontend/src/
 - The mock extractor matches keywords. It cannot reliably interpret arbitrary directions.
 - A model-generated summary or score cannot verify a real route. Check the turn, gate and language manually.
 - Time saved runs from submitting directions to audio being ready, plus any simulated call time. It excludes the time spent speaking, and the 8-minute call is an assumption.
+- WhatsApp and SMS messages are not sent automatically, and replies are not collected automatically.
+- The noise level is an estimate from pauses in the recording. Non-stop talking can look like noise.
 - Saved routes do not expire and assume the rider starts from the same side.
 - The API's legacy savings estimate uses an assumed 480-second baseline for simulated calls only.
 - The regional-language text needs review by native speakers before real use.

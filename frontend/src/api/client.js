@@ -49,15 +49,22 @@ export const listScenarios = () => request('/scenarios')
 export const getMetrics = () => request('/metrics')
 
 // Pass either `transcript` (string) or `audio` (File).
-export function simulateCall(id, { transcript, audio, customerLanguage, riderLanguage, replyTo }) {
+export function simulateCall(
+  id,
+  { transcript, audio, snrDb, customerLanguage, riderLanguage, replyTo },
+) {
   const form = new FormData()
   if (audio) form.append('audio', audio)
   else form.append('transcript', transcript)
+  if (audio && snrDb != null) form.append('snr_db', snrDb)
   if (replyTo) form.append('reply_to', replyTo)
   if (customerLanguage) form.append('customer_language', customerLanguage)
   if (riderLanguage) form.append('rider_language', riderLanguage)
   return request(`/sessions/${id}/simulate-call`, { method: 'POST', body: form })
 }
+
+// Phones the customer. Returns at once; progress arrives through the session socket.
+export const callCustomer = (id) => post(`/sessions/${id}/call`)
 
 export const startNavigation = (id) => post(`/sessions/${id}/start`)
 export const nextCue = (id) => post(`/sessions/${id}/next`)

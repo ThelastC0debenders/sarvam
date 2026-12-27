@@ -21,20 +21,31 @@ from models import (
     SessionStatus,
 )
 from services import landmark_cache
+from services.contact import international, reachable_number, voice_note
 from services.commands import Command, parse_command
+from services.light import period
 from services.llm import clarify_cue, extract_landmarks
 from services.stt import NoSpeech, transcribe_audio
 from services.translate import translate_cues
 from services.tts import synthesize_cue
-from services.voice_agent import initiate_outbound_call
+from services.voice_agent import (
+    calls_configured,
+    dial_customer,
+    opening_prompt,
+    simulate_call,
+)
 
 logger = logging.getLogger(__name__)
 
 DRAFT_STATES = {SessionStatus.NEEDS_CLARIFICATION, SessionStatus.AWAITING_CONFIRMATION}
-CALLABLE_STATES = DRAFT_STATES | {SessionStatus.CREATED, SessionStatus.READY_FOR_RIDER}
+# The customer may still answer the open question, by voice note if calls were missed.
+REPLY_STATES = DRAFT_STATES | {SessionStatus.AWAITING_VOICE_NOTE}
+DIAL_STATES = REPLY_STATES | {SessionStatus.CREATED}
+CALLABLE_STATES = DIAL_STATES | {SessionStatus.READY_FOR_RIDER}
 RIDER_STATES = {SessionStatus.READY_FOR_RIDER, SessionStatus.NAVIGATING}
 # One question per set of directions, so a customer is never asked in a loop.
 MAX_FOLLOW_UPS = 1
+MAX_CALL_ATTEMPTS = 2
 
 
 class SessionNotFound(Exception):
@@ -80,7 +91,7 @@ def load(session_id: str) -> dict[str, Any]:
     session = db.get_session(session_id)
     if session is None:
         raise SessionNotFound(session_id)
-    return session
+    return session | {"voice_note": voice_note(session)}
 
 
 # --- Customer call pipeline ---
@@ -100,6 +111,12 @@ class StageTracker:
         self.started = time.perf_counter()
         self.trace[stage] = {"status": "running"}
         db.update_session(self.session_id, status=status, pipeline_stage=stage, trace=self.trace)
+        await broadcast(self.session_id)
+
+    async def progress(self, output: Any) -> None:
+        """Show what a long stage is doing while it runs."""
+        self.trace[self.stage] = {"status": "running", "output": output}
+        db.update_session(self.session_id, trace=self.trace)
         await broadcast(self.session_id)
 
     async def finish(self, output: Any, status: str = "done") -> None:
@@ -177,6 +194,88 @@ async def serve_cached_route(session: dict[str, Any], route: ExtractionResult) -
         landmark_cache.count_hit(session)
 
 
+async def claim_call(session_id: str) -> dict[str, Any]:
+    """Reserve the session for a call and return it as it was, ready for call_customer."""
+    session = load(session_id)
+    if session["status"] not in DIAL_STATES:
+        raise InvalidTransition(f"Cannot call the customer while {session['status']}")
+    if not settings.use_mock_sarvam:
+        if not calls_configured():
+            raise InvalidTransition("Calls are not set up. Add the VOICE_AGENT values to backend/.env.")
+        if not reachable_number(session["customer_phone"]):
+            raise InvalidTransition(
+                "This is a sample number or has no country code, so it will not be called."
+            )
+    # Claim it before responding so a second click cannot place a second call.
+    session["light"] = period()
+    db.update_session(
+        session_id,
+        status=SessionStatus.CALLING_CUSTOMER,
+        pipeline_stage=PipelineStage.CALLING,
+        light=session["light"],
+        trace={PipelineStage.CALLING: {"status": "running"}},
+    )
+    return session
+
+
+async def call_customer(session: dict[str, Any]) -> None:
+    """Call, retry once, then ask for a voice note. Runs in the background after claim_call."""
+    session_id = session["id"]
+    language = Language(session["customer_language"])
+    phone = international(session["customer_phone"]) or session["customer_phone"]
+    question = session["follow_up_question"]
+    prompt = question or opening_prompt(session["customer_name"], language, session["light"])
+    wait = settings.call_retry_seconds
+    if settings.use_mock_sarvam:
+        wait = min(wait, settings.mock_latency_seconds * 8)  # Nobody watches a demo for 45 seconds.
+
+    tracker = StageTracker(session_id)
+    attempts: list[dict[str, Any]] = []
+    try:
+        await tracker.start(PipelineStage.CALLING, SessionStatus.CALLING_CUSTOMER)
+        while True:
+            call = await dial_customer(phone, session["customer_name"], language, prompt)
+            attempt = call.model_dump(mode="json", include={"status", "failure_reason"})
+            attempts.append(attempt)
+            db.log_event(session_id, "CALL_ATTEMPTED", attempt | {"attempt": len(attempts)})
+            # After an unknown outcome the first call may still be going on, so never dial again.
+            if call.status in ("completed", "unknown") or len(attempts) == MAX_CALL_ATTEMPTS:
+                break
+            await tracker.progress({"attempts": attempts, "retry_in_seconds": round(wait)})
+            await asyncio.sleep(wait)
+            await tracker.progress({"attempts": attempts})
+
+        if call.status != "completed":
+            await tracker.finish({"attempts": attempts}, "error")
+            db.log_event(session_id, "VOICE_NOTE_REQUESTED")
+            db.update_session(
+                session_id, status=SessionStatus.AWAITING_VOICE_NOTE, pipeline_stage=None
+            )
+            await broadcast(session_id)
+            return
+        await tracker.finish(call.model_dump(mode="json") | {"attempts": attempts})
+    except Exception as error:
+        logger.warning("Call failed for session %s: %s", session_id, type(error).__name__)
+        restore(session, tracker, error)
+        await broadcast(session_id)
+        return
+
+    try:
+        await process_directions(
+            session,
+            tracker,
+            transcript=call.transcript,
+            reply=bool(question),
+            seconds=call.duration_seconds,
+        )
+    except Exception as error:
+        # process_directions has restored the session. Keep the customer's words for a retry.
+        logger.warning("Call directions failed for %s: %s", session_id, type(error).__name__)
+        words = f"{session['transcript']}\n{call.transcript}" if question else call.transcript
+        db.update_session(session_id, transcript=words)
+        await broadcast(session_id)
+
+
 async def run_pipeline(
     session_id: str,
     transcript: str | None = None,
@@ -185,6 +284,7 @@ async def run_pipeline(
     customer_language: Language | None = None,
     rider_language: Language | None = None,
     reply_to: int | None = None,
+    snr_db: float | None = None,
 ) -> dict[str, Any]:
     """Collect typed or recorded directions. This endpoint never dials a phone."""
     session = load(session_id)
@@ -195,45 +295,85 @@ async def run_pipeline(
     if session["status"] not in CALLABLE_STATES and not waiting_for_help:
         raise InvalidTransition(f"Cannot replace directions while {session['status']}")
     if reply_to is not None and (
-        session["revision"] != reply_to or session["status"] not in DRAFT_STATES
+        session["revision"] != reply_to or session["status"] not in REPLY_STATES
     ):
         raise InvalidTransition("Those directions have changed. Review the current draft.")
 
+    return await process_directions(
+        session | {"light": period()},
+        StageTracker(session_id),
+        transcript=transcript,
+        audio=audio,
+        filename=filename,
+        customer_language=customer_language,
+        rider_language=rider_language,
+        reply=reply_to is not None,
+        snr_db=snr_db,
+    )
+
+
+async def process_directions(
+    session: dict[str, Any],
+    tracker: StageTracker,
+    transcript: str | None = None,
+    audio: bytes | None = None,
+    filename: str = "",
+    customer_language: Language | None = None,
+    rider_language: Language | None = None,
+    reply: bool = False,
+    snr_db: float | None = None,
+    seconds: int = 0,
+) -> dict[str, Any]:
+    """Turn directions into a draft or a ready route. `seconds` is set after a real or mock call."""
+    session_id = session["id"]
     customer_language = Language(customer_language or session["customer_language"])
     rider_language = Language(rider_language or session["rider_language"])
-    follow_ups = session["pushback_count"] if reply_to is not None else 0
-    tracker = StageTracker(session_id)
+    follow_ups = session["pushback_count"] if reply else 0
+    called = PipelineStage.CALLING in tracker.trace
+    noisy = audio is not None and snr_db is not None and snr_db < settings.min_snr_db
+    noisy_recordings = session["noisy_recordings"] + 1 if noisy else 0
     try:
-        started = session["directions_started_at"] if reply_to is not None else None
+        started = session["directions_started_at"] if reply else None
         db.update_session(
-            session_id, directions_started_at=started or db.now(), cues_ready_at=None
+            session_id,
+            directions_started_at=started or db.now(),
+            cues_ready_at=None,
+            light=session["light"],
         )
-        await tracker.start(PipelineStage.CALLING, SessionStatus.CALLING_CUSTOMER)
-        seconds = 0
-        if settings.use_mock_sarvam:
-            call = await initiate_outbound_call(
-                session["customer_phone"], session["customer_name"], customer_language
-            )
-            seconds = call.duration_seconds
-            await tracker.finish(call.model_dump(mode="json"))
-        else:
-            await tracker.finish({"source": "recording" if audio else "text"}, "skipped")
+        if not called:
+            await tracker.start(PipelineStage.CALLING, SessionStatus.CALLING_CUSTOMER)
+            if session["status"] == SessionStatus.AWAITING_VOICE_NOTE:
+                await tracker.finish({"source": "voice_note" if audio else "text"}, "skipped")
+            elif settings.use_mock_sarvam:
+                call = await simulate_call(
+                    session["customer_name"], customer_language, light=session["light"]
+                )
+                seconds = call.duration_seconds
+                await tracker.finish(call.model_dump(mode="json"))
+            else:
+                await tracker.finish({"source": "recording" if audio else "text"}, "skipped")
 
         await tracker.start(PipelineStage.STT, SessionStatus.CALLING_CUSTOMER)
         if audio is not None:
-            speech = await transcribe_audio(audio, filename, customer_language)
+            speech = await transcribe_audio(audio, filename, customer_language, noisy)
             transcript = speech.transcript
-            await tracker.finish(speech.model_dump(mode="json"))
+            await tracker.finish(
+                speech.model_dump(mode="json") | {"snr_db": snr_db, "noisy": noisy}
+            )
         else:
             await tracker.finish({"transcript": transcript}, "skipped")
-        if reply_to is not None:
+        if reply and session["transcript"]:
             transcript = f"{session['transcript']}\n{transcript}"
         if not transcript or len(transcript) > 4000:
             raise InvalidTransition("Please provide a fresh description under 4000 characters.")
 
         await tracker.start(PipelineStage.LANDMARK_EXTRACTION, SessionStatus.EXTRACTING_LANDMARKS)
         extraction = await extract_landmarks(
-            transcript, customer_language, final_turn=follow_ups >= MAX_FOLLOW_UPS
+            transcript,
+            customer_language,
+            final_turn=follow_ups >= MAX_FOLLOW_UPS,
+            night=session["light"] == "night",
+            noisy=noisy,
         )
         await tracker.finish(extraction.model_dump(mode="json"))
         if extraction.fallback_needed or not settings.use_mock_sarvam:
@@ -262,7 +402,11 @@ async def run_pipeline(
                 pushback_count=follow_ups,
                 cache_hit=False,
                 help_requested=False,
+                noisy_recordings=noisy_recordings,
                 current_cue_index=0,
+                # A mock call is counted once its cues are published.
+                call_duration_seconds=session["call_duration_seconds"]
+                + (seconds if called else 0),
             )
             return await broadcast(session_id)
 
@@ -271,6 +415,8 @@ async def run_pipeline(
         )
     except Exception as error:
         restore(session, tracker, error)
+        if noisy or isinstance(error, NoSpeech):
+            db.update_session(session_id, noisy_recordings=session["noisy_recordings"] + 1)
         await broadcast(session_id)
         raise
 
@@ -333,7 +479,8 @@ async def publish(
     if cache_hit:
         db.log_event(session_id, "CACHED_ROUTE_SERVED")
     else:
-        db.log_event(session_id, "MOCK_CALL_COMPLETED" if seconds else "ROUTE_CONFIRMED")
+        mock_event = "MOCK_CALL_COMPLETED" if seconds else "MOCK_ROUTE_READY"
+        db.log_event(session_id, mock_event if settings.use_mock_sarvam else "ROUTE_CONFIRMED")
         if not extraction.is_ambiguous:
             landmark_cache.save(session, extraction, customer_language)
     db.update_session(
@@ -350,6 +497,7 @@ async def publish(
         follow_up_question=None,
         cache_hit=cache_hit,
         help_requested=False,
+        noisy_recordings=0,
         cues_ready_at=db.now(),
         current_cue_index=0,
         call_duration_seconds=session["call_duration_seconds"] + seconds,
@@ -421,8 +569,7 @@ async def request_clarification(session_id: str) -> dict[str, Any]:
     if not settings.use_mock_sarvam or cue["audio"]["provider"] != "mock":
         return alerted  # No live phone line: dispatch re-asks the customer for directions.
 
-    call = await initiate_outbound_call(
-        session["customer_phone"],
+    call = await simulate_call(
         session["customer_name"],
         Language(session["customer_language"]),
         missing_landmark=None if landmark["is_placeholder"] else landmark["name"],

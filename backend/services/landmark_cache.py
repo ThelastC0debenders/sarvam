@@ -11,19 +11,21 @@ from services.route_draft import normalize
 PIN_CODE = re.compile(r"(?<!\d)[1-9]\d{5}(?!\d)")
 
 
-def cache_key(session: dict[str, Any]) -> tuple[str, str, str]:
-    """Identify a place as (building, PIN code, provider).
+def cache_key(session: dict[str, Any]) -> tuple[str, str, str, str]:
+    """Identify a route as (building, PIN code, provider, day or night).
 
     A PIN code covers thousands of doors and many buildings share a name, so neither is
     enough alone. Without both, only the same full address matches. Demo and Sarvam routes
-    stay apart so keyword-matched demo cues never reach a live rider.
+    stay apart so keyword-matched demo cues never reach a live rider. Day and night routes
+    stay apart because a painted gate or an open shop may not be visible after dark.
     """
     address = session["raw_address"]
     building = session.get("building_name")
     found = PIN_CODE.search(address)
     pin_code = session.get("pin_code") or (found[0] if found else "")
     provider = "mock" if settings.use_mock_sarvam else "sarvam"
-    return normalize(building if building and pin_code else address), pin_code, provider
+    place = normalize(building if building and pin_code else address)
+    return place, pin_code, provider, session["light"]
 
 
 def find(session: dict[str, Any]) -> ExtractionResult | None:
@@ -49,4 +51,5 @@ def count_hit(session: dict[str, Any]) -> None:
 
 
 def forget(session: dict[str, Any]) -> None:
-    db.delete_cached_route(*cache_key(session))
+    # A rider has just failed to find this place, so trust neither the day nor the night route.
+    db.delete_cached_routes(*cache_key(session)[:3])

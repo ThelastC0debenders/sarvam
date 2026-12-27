@@ -19,17 +19,27 @@ from utils.mock_data import (
     GENERIC_CLARIFICATION,
     LANDMARKS,
 )
+from utils.prompts import NIGHT_HINTS, NOISY_QUESTIONS
 
 
 async def extract_landmarks(
-    transcript: str, language: Language = EN, final_turn: bool = False
+    transcript: str,
+    language: Language = EN,
+    final_turn: bool = False,
+    night: bool = False,
+    noisy: bool = False,
 ) -> ExtractionResult:
     """Turn messy, code-mixed directions into exactly 3 landmarks with short English cues.
 
     Vague directions return one follow-up question, unless this is already the final turn.
+    After dark, so do directions without a lit landmark.
     """
     if not settings.use_mock_sarvam:
-        return await extract_draft(transcript, language, final_turn)
+        result = await extract_draft(transcript, language, final_turn, night, noisy)
+        if night and result.follow_up_question == FOLLOW_UP_QUESTIONS[language]:
+            # The standard question asks for a gate colour, which is no help after dark.
+            result.follow_up_question = result.fallback_reason = NIGHT_HINTS[language]
+        return result
 
     await asyncio.sleep(settings.mock_latency_seconds)
     result = _mock_extract(transcript)
@@ -37,7 +47,15 @@ async def extract_landmarks(
         if final_turn:
             result.fallback_reason = UNRESOLVED
         else:
-            result.follow_up_question = FOLLOW_UP_QUESTIONS[language]
+            questions = NOISY_QUESTIONS if noisy else FOLLOW_UP_QUESTIONS
+            result.follow_up_question = questions[language]
+    elif night and not result.fallback_needed and not LIT_LANDMARK.search(transcript):
+        # An ambiguous route can still be used, but is never saved as checked for night.
+        result.is_ambiguous = True
+        if not final_turn:
+            result.fallback_needed = True
+            result.fallback_reason = "No landmark that is lit after dark"
+            result.follow_up_question = NIGHT_HINTS[language]
     return result
 
 
@@ -49,6 +67,10 @@ async def clarify_cue(landmark: str, is_placeholder: bool) -> str:
 
 # --- Mock extraction: keyword rules, not language understanding (no negation, for example) ---
 
+LIT_LANDMARK = re.compile(
+    r"\b(?:atm|street ?lights?|lights?|lamp|neon|lit|glowing|signal|petrol (?:pump|bunk)|hospital)\b",
+    re.IGNORECASE,
+)
 CLAUSE_BREAK = re.compile(
     r"[.,;!?।\n]+|\b(?:and|then|aur|phir|uske baad|appuram|tarvata|aamele|pinne)\b",
     re.IGNORECASE,
