@@ -20,7 +20,7 @@ from models import (
     SessionDetail,
     SessionStatus,
 )
-from services import landmark_cache
+from services import delivery, landmark_cache
 from services.contact import international, reachable_number, voice_note
 from services.commands import Command, parse_command
 from services.light import period
@@ -79,6 +79,8 @@ async def broadcast(session_id: str) -> dict[str, Any]:
     """Send the latest session to every listener and return it."""
     session = load(session_id)
     message = session_message(session)
+    if session.get("delivery_id"):
+        await delivery.notify()
     for websocket in list(connections.get(session_id, ())):
         try:
             await websocket.send_json(message)
@@ -145,7 +147,11 @@ def restore(session: dict[str, Any], tracker: StageTracker, error: Exception) ->
 
 def start_session(data: SessionCreate) -> tuple[dict[str, Any], ExtractionResult | None]:
     """Create a session. A cached route is returned for serve_cached_route to prepare."""
-    session = load(db.create_session(data))
+    return prepare_session(db.create_session(data))
+
+
+def prepare_session(session_id: str) -> tuple[dict[str, Any], ExtractionResult | None]:
+    session = load(session_id)
     route = landmark_cache.find(session)
     if route is None:
         return session, None
@@ -620,6 +626,8 @@ async def recognise_command(session_id: str, audio: bytes, filename: str) -> Com
 
 async def complete_session(session_id: str) -> dict[str, Any]:
     load_for_rider(session_id)
+    if delivery.finish_linked(session_id):
+        return await broadcast(session_id)
     db.log_event(session_id, "DELIVERED")
     db.update_session(
         session_id,

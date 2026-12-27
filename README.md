@@ -2,7 +2,28 @@
 
 GaliGuide turns local delivery directions into three short cues in the rider's language. This prototype accepts text and recordings in the browser. It dials customers only if you set up calls yourself. Use it locally with fictional orders.
 
-## Try a delivery
+<img src="docs/screenshots/operations.png" width="74%" alt="Chennai route simulator with the three Tamil cues and English translations"> <img src="docs/screenshots/rider.png" width="19%" alt="Rider earbud controls with a Tamil arrival cue">
+
+*The screenshots show a simulated Chennai delivery with mock voice enabled.*
+
+## Run the Chennai delivery demo
+
+Start both servers using the setup below. The **Sample route** on the idle dashboard is interactive. Press play to move the rider, swap English and Tamil, or listen to individual cues with device speech. This preview creates no orders or sessions and uses no Sarvam credits. Open **Demo guide** for the connected flow.
+
+Open these views in separate tabs. The dashboard is also available at the root URL.
+
+1. [Customer](http://localhost:5173/customer) — choose Mylai Tiffin Club, add a dosa, check out with the fictional default address and English directions, then place the demo order.
+2. [Operations](http://localhost:5173/operations) — select the order and assign Arun Kumar, who speaks Tamil. Alternatively, an available rider can accept an unassigned order directly.
+3. [Rider](http://localhost:5173/rider?id=r1) — accept the order and confirm pickup. Switch profiles or set the preferred language before taking a job.
+4. Return to Customer. Select **Use sample directions** and **Send directions**. In live mode, review the readback and confirm. For the reverse test, choose Tamil at checkout and assign Meera S.
+5. In Operations, play the simulated journey or jump to **500 m** and **200 m**. The rider starts earbud guidance manually. Try repeat and help. Mark delivered and rate from Customer.
+6. [Voice studio](http://localhost:5173/studio) retains the standalone scenarios, traces, upload controls, and metrics. The **Trace** link on an accepted order opens its session.
+
+The menus, ratings, orders and partners are fictional. Delivery sessions use a blocked sample phone number. There is no payment, real dispatch or automatic call. This is a local, single-server sandbox with shared state and no account isolation. Use fictional addresses. Opt-in GPS shares the latest position with all connected views. Stop sharing or reset to remove the stored fix. Route reuse is off by default at checkout. Selecting it allows confirmed directions to be saved and reused for matching addresses.
+
+The four preset routes use [OSRM](https://project-osrm.org/) road geometry with [OpenStreetMap data](https://www.openstreetmap.org/copyright). New drop pins send coordinates to the public OSRM service and fall back to a labelled straight line on failure. Map tiles require internet access. Distances along the route are simulated at 8 m/s before speed adjustment. GPS distances are straight-line estimates. The 500 m and 200 m controls move the simulation and do not verify turns. Menu photographs come from Unsplash [dosa](https://images.unsplash.com/photo-1668236543090-82eba5ee5976), [curry](https://images.unsplash.com/photo-1585937421612-70a008356fbe), [pizza](https://images.unsplash.com/photo-1513104890138-7c749659a591) and [burger](https://images.unsplash.com/photo-1568901346375-23c9450c58cd).
+
+## Try a standalone delivery in Voice studio
 
 1. In Sarvam API mode select **Tamil to English** or **English to Tamil** in Dispatch to process a sample immediately. To record your own directions, create a delivery or open **Try Hindi to Kannada** and select your languages.
 2. In **Mock demo**, click **Process directions** to try the sample with browser speech. Mock recordings return preset text. To use your own speech, enable Sarvam below.
@@ -105,6 +126,11 @@ From `backend/`, run `.venv/bin/python -m unittest discover -s tests -v`. The te
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| GET | `/api/v1/dispatch` | Restaurants, drivers, current orders and clock |
+| POST | `/api/v1/orders` | Validate the cart and place a fictional order |
+| POST | `/api/v1/orders/{id}` | Assign, accept, pick up, track, simulate, deliver or rate |
+| POST | `/api/v1/riders/{id}` | Update availability and language |
+| WS | `/ws/deliveries` | Notify all views to refresh their snapshot |
 | POST | `/api/sessions` | Create a session |
 | GET | `/api/sessions` | List sessions |
 | GET | `/api/sessions/{id}` | Get a session with its cues, trace and events |

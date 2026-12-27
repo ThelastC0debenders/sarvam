@@ -1,3 +1,5 @@
+import { Mic, Play, ArrowRight, AudioLines, ChevronRight } from 'lucide-react'
+import { WaveArt } from '../delivery/Guidance'
 import { useState } from 'react'
 
 import { callCustomer, createSession, simulateCall } from '../api/client.js'
@@ -155,7 +157,9 @@ function HelpAlert({ session, goTo }) {
   if (session.help_requested && cue) {
     return (
       <section role="alert" className="rounded-xl border-2 border-black bg-neutral-100 p-5">
-        <h2 className="font-semibold">{session.rider_name} needs help at cue {cue.position}</h2>
+        <h2 className="font-semibold">
+          {session.rider_name} needs help at cue {cue.position}
+        </h2>
         <p className="mt-1 text-sm">
           They could not find “{cue.english_text}” and have paused. Ask {session.customer_name} again.
         </p>
@@ -175,8 +179,17 @@ function HelpAlert({ session, goTo }) {
   return null
 }
 
-export default function DispatchPipeline({ mode, session, scenarios, run, applySession, openSession, goTo }) {
+export default function DispatchPipeline({
+  mode,
+  session,
+  scenarios,
+  run,
+  applySession,
+  openSession,
+  goTo,
+}) {
   const [form, setForm] = useState(EMPTY_FORM)
+  const [custom, showCustom] = useState(false)
   const [busy, setBusy] = useState(false)
 
   const setField = (event) => setForm({ ...form, [event.target.name]: event.target.value })
@@ -193,14 +206,30 @@ export default function DispatchPipeline({ mode, session, scenarios, run, applyS
     }
   }
 
+  const example = {
+    session: {
+      ...scenarios[0]?.session,
+      order_id: 'GG-2081',
+      customer_language: 'en-IN',
+      rider_language: 'ta-IN',
+      customer_name: 'Priya Raman',
+      rider_name: 'Arun Kumar',
+      raw_address: '14, Kaveri Apartments, Mylapore, Chennai',
+    },
+    transcript:
+      'Turn left at the red gate. Go straight past the temple. Stop opposite the medical shop under the street light.',
+  }
+
   async function recordExample() {
     setBusy(true)
-    const created = await run(() => createSession({
-      ...scenarios[0].session,
-      customer_language: 'hi-IN',
-      rider_language: 'kn-IN',
-      raw_address: 'Flat 5, Lake View Apartments, Indiranagar, Bengaluru',
-    }))
+    const created = await run(() =>
+      createSession({
+        ...scenarios[0].session,
+        customer_language: 'hi-IN',
+        rider_language: 'kn-IN',
+        raw_address: 'Flat 5, Lake View Apartments, Indiranagar, Bengaluru',
+      }),
+    )
     if (created) {
       openSession(created)
       if (!created.cache_hit) goTo('call')
@@ -227,13 +256,33 @@ export default function DispatchPipeline({ mode, session, scenarios, run, applyS
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[360px_1fr]">
-      <div className="space-y-6">
-        <section className="card">
-          <h2 className="font-semibold">Run a demo delivery</h2>
-          <p className="mt-1 text-sm text-neutral-600"> {mode?.mock ? 'Sample data and browser speech. No calls are placed.' : 'Process sample text using Sarvam. No phone call is placed.'}</p>
-          <button type="button" className="btn-primary mt-4 w-full" disabled={busy || !scenarios.length}
-            onClick={recordExample}>Try Hindi to Kannada</button>
+    <div className="studioGrid grid gap-6 lg:grid-cols-[360px_1fr]">
+      <div className="space-y-4">
+        <div className="sessionSwitch">
+          <button aria-pressed={!custom} onClick={() => showCustom(false)}>
+            Scenarios
+          </button>
+          <button aria-pressed={custom} onClick={() => showCustom(true)}>
+            New delivery
+          </button>
+        </div>
+        <section className="card scenarioList" hidden={custom}>
+          <h2 className="font-semibold">Try a scenario</h2>
+          <p className="mt-1 text-sm text-neutral-600">
+            {' '}
+            {mode?.mock
+              ? 'Sample data and browser speech. No calls are placed.'
+              : 'Process sample text using Sarvam. No phone call is placed.'}
+          </p>
+          <button
+            type="button"
+            className="btn-primary mt-4 w-full"
+            disabled={busy || !scenarios.length}
+            onClick={recordExample}
+          >
+            <Mic size={16} />
+            Try Hindi to Kannada
+          </button>
           <div className="mt-4 space-y-2">
             {scenarios.map((scenario) => (
               <button
@@ -243,14 +292,17 @@ export default function DispatchPipeline({ mode, session, scenarios, run, applyS
                 onClick={() => runScenario(scenario)}
                 className="w-full rounded-lg border border-neutral-300 bg-white px-4 py-3 text-left transition-colors hover:border-black disabled:opacity-40"
               >
-                <span className="block text-sm font-semibold">{scenario.title}</span>
+                <span className="flex justify-between items-center text-sm font-bold">
+                  {scenario.title}
+                  <ChevronRight size={15} />
+                </span>
                 <span className="block text-sm text-neutral-600">{scenario.description}</span>
               </button>
             ))}
           </div>
         </section>
 
-        <form className="card space-y-4" onSubmit={submitForm}>
+        <form className="card space-y-4" hidden={!custom} onSubmit={submitForm}>
           <h2 className="font-semibold">New delivery</h2>
           {TEXT_FIELDS.map(({ name, label, ...input }) => (
             <label key={name} className="field-label">
@@ -323,6 +375,26 @@ export default function DispatchPipeline({ mode, session, scenarios, run, applyS
       </div>
 
       <div className="min-w-0 space-y-6">
+        {!session && (
+          <section className="studioExample">
+            <WaveArt />
+            <div className="flex items-center gap-2">
+              <AudioLines size={20} />
+              Sample delivery
+            </div>
+            <h2>
+              English <ArrowRight size={22} /> Tamil
+            </h2>
+            <p>“{example.transcript}”</p>
+            <button disabled={busy || !scenarios.length} onClick={() => runScenario(example)}>
+              <Play size={15} fill="currentColor" />
+              Run example
+            </button>
+            <small>
+              {mode?.mock ? 'Mock voice · Browser speech' : 'Uses Sarvam credits · No phone call'}
+            </small>
+          </section>
+        )}
         {session && <HelpAlert session={session} goTo={goTo} />}
         <section className="card">
           <div className="mb-6">
@@ -336,12 +408,12 @@ export default function DispatchPipeline({ mode, session, scenarios, run, applyS
             </p>
           </div>
           <Stepper trace={session?.trace ?? {}} />
-          {(['CREATED', 'AWAITING_VOICE_NOTE'].includes(session?.status) ||
-            isDraft(session?.status)) && !busy && (
-            <button type="button" className="btn-primary mt-6" onClick={() => goTo('call')}>
-              {isDraft(session.status) ? 'Review directions' : 'Add directions'}
-            </button>
-          )}
+          {(['CREATED', 'AWAITING_VOICE_NOTE'].includes(session?.status) || isDraft(session?.status)) &&
+            !busy && (
+              <button type="button" className="btn-primary mt-6" onClick={() => goTo('call')}>
+                {isDraft(session.status) ? 'Review directions' : 'Add directions'}
+              </button>
+            )}
         </section>
 
         {session?.cues.length > 0 && !isPipelineRunning(session.status) && (

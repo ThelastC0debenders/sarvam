@@ -29,6 +29,8 @@ def cache_key(session: dict[str, Any]) -> tuple[str, str, str, str]:
 
 
 def find(session: dict[str, Any]) -> ExtractionResult | None:
+    if not session.get('reuse', True):
+        return None
     route = db.get_cached_route(*cache_key(session))
     if route is None:
         return None
@@ -41,6 +43,8 @@ def find(session: dict[str, Any]) -> ExtractionResult | None:
 
 
 def save(session: dict[str, Any], route: ExtractionResult, language: Language) -> None:
+    if not session.get('reuse', True):
+        return
     # Evidence quotes the customer, so it stays with the original session.
     cues = [item.model_dump(mode="json", exclude={"evidence"}) for item in route.landmarks]
     db.save_cached_route(*cache_key(session), cues, language, route.confidence)
@@ -52,4 +56,5 @@ def count_hit(session: dict[str, Any]) -> None:
 
 def forget(session: dict[str, Any]) -> None:
     # A rider has just failed to find this place, so trust neither the day nor the night route.
-    db.delete_cached_routes(*cache_key(session)[:3])
+    if session.get("reuse", True):
+        db.delete_cached_routes(*cache_key(session)[:3])

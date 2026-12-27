@@ -50,6 +50,23 @@ CREATE TABLE IF NOT EXISTS sessions (
     updated_at TEXT NOT NULL,
     completed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS drivers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    language TEXT NOT NULL,
+    online INTEGER NOT NULL DEFAULT 1
+);
+INSERT OR IGNORE INTO drivers (id,name,language,online) VALUES
+    ('r1','Arun Kumar','ta-IN',1), ('r2','Meera S','en-IN',1),
+    ('r3','Imran Ali','hi-IN',0), ('r4','Nila Raj','te-IN',1);
+CREATE TABLE IF NOT EXISTS deliveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    state TEXT NOT NULL DEFAULT 'placed',
+    rider TEXT REFERENCES drivers(id),
+    session TEXT UNIQUE REFERENCES sessions(id),
+    payload TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_job ON deliveries(rider) WHERE state != 'delivered';
 CREATE TABLE IF NOT EXISTS landmarks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -159,6 +176,11 @@ def init_db() -> None:
 
 
 def create_session(data: SessionCreate) -> str:
+    with connect() as connection:
+        return insert_session(connection, data)
+
+
+def insert_session(connection: sqlite3.Connection, data: SessionCreate) -> str:
     session_id = str(uuid4())
     timestamp = now()
     row = data.model_dump(mode="json") | {
@@ -169,9 +191,11 @@ def create_session(data: SessionCreate) -> str:
     }
     columns = ", ".join(row)
     placeholders = ", ".join(f":{column}" for column in row)
-    with connect() as connection:
-        connection.execute(f"INSERT INTO sessions ({columns}) VALUES ({placeholders})", row)
-    log_event(session_id, "SESSION_CREATED", {"order_id": data.order_id})
+    connection.execute(f"INSERT INTO sessions ({columns}) VALUES ({placeholders})", row)
+    connection.execute(
+        "INSERT INTO events (session_id,event_type,detail,created_at) VALUES (?,?,?,?)",
+        (session_id, "SESSION_CREATED", json.dumps({"order_id": data.order_id}), timestamp),
+    )
     return session_id
 
 
@@ -315,6 +339,9 @@ def get_session(session_id: str) -> dict[str, Any] | None:
             query = f"SELECT * FROM {table} WHERE session_id = ? ORDER BY {order}"
             return [dict(child) for child in connection.execute(query, (session_id,))]
 
+        delivery = connection.execute(
+            "SELECT id,json_extract(payload,'$.reuse') AS reuse FROM deliveries WHERE session=?", (session_id,)
+        ).fetchone()
         landmarks = children("landmarks", "position")
         cues = children("cues", "position")
         events = children("events", "id")
@@ -324,6 +351,8 @@ def get_session(session_id: str) -> dict[str, Any] | None:
     for event in events:
         event["detail"] = json.loads(event["detail"])
     return dict(row) | {
+        "delivery_id": delivery["id"] if delivery else None,
+        "reuse": bool(delivery["reuse"]) if delivery else True,
         "trace": json.loads(row["trace"]),
         "landmarks": landmarks,
         "cues": cues,
@@ -342,7 +371,10 @@ def get_metrics() -> dict[str, Any]:
         totals = connection.execute(
             """
             SELECT COUNT(*) AS total_sessions,
-                   COALESCE(SUM(status = 'COMPLETED'), 0) AS deliveries_navigated,
+                   COALESCE(SUM(status = 'COMPLETED' AND EXISTS (
+                       SELECT 1 FROM events e WHERE e.session_id=sessions.id
+                       AND e.event_type='NAVIGATION_STARTED'
+                   )), 0) AS deliveries_navigated,
                    COALESCE(SUM(repeat_count), 0) AS cue_repeat_count,
                    COALESCE(SUM(clarify_count), 0) AS clarify_count,
                    AVG(CASE WHEN status = 'COMPLETED' AND call_duration_seconds > 0

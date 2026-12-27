@@ -1,3 +1,4 @@
+import Header from './delivery/Header'
 import { useCallback, useEffect, useState } from 'react'
 
 import { getMode, listScenarios } from './api/client.js'
@@ -26,7 +27,7 @@ const CONNECTIONS = {
 
 export default function App() {
   const [tab, setTab] = useState('dispatch')
-  const [sessionId, setSessionId] = useState(null)
+  const [sessionId, setSessionId] = useState(() => new URLSearchParams(location.search).get('session'))
   const [mode, setMode] = useState(null)
   const [scenarios, setScenarios] = useState([])
   const [error, setError] = useState(null)
@@ -67,48 +68,31 @@ export default function App() {
   const shared = { mode, session, scenarios, run, applySession, openSession, goTo: setTab }
 
   return (
-    <div className="min-h-screen">
-      <header className="sticky top-0 z-10 border-b border-neutral-200 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
-          <h1 className="text-lg font-bold">
-            GaliGuide
-            <span className="ml-2 text-xs font-normal text-neutral-600">
-              {mode && (mode.mock ? 'Mock demo' : mode.configured ? 'Sarvam API' : 'API key missing')}
-            </span>
-          </h1>
-          <nav aria-label="Views" className="order-last flex w-full gap-1 overflow-x-auto md:order-none md:w-auto">
-            {TABS.map(({ id, label }) => (
-              <button
-                key={id}
-                type="button"
-                aria-current={tab === id ? 'page' : undefined}
-                onClick={() => setTab(id)}
-                className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-sm transition-colors ${
-                  tab === id
-                    ? 'bg-black font-semibold text-white'
-                    : 'text-neutral-600 hover:text-black'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
-          <div className="ml-auto flex items-center gap-3 text-sm">
-            {session && (
-              <span className="rounded-full border border-neutral-300 px-3 py-1">
-                {session.order_id}
-                <span className="hidden sm:inline">, {STATUS_LABELS[session.status]}</span>
-              </span>
-            )}
-            <span className="flex items-center gap-2 text-neutral-600" role="status">
-              <span className={`h-2.5 w-2.5 rounded-full ${status.dot}`} />
-              {status.label}
-            </span>
-          </div>
-        </div>
-      </header>
-
+    <div className="studio">
+      <div className="gg navOnly">
+        <Header path="studio" mode={mode} connection={session ? status.label : null} />
+      </div>
       <main className="mx-auto max-w-6xl px-4 py-6">
+        <div className="studioTitle">
+          <h1>Voice studio</h1>
+          {session && (
+            <span>
+              {session.order_id} · {STATUS_LABELS[session.status]}
+            </span>
+          )}
+        </div>
+        <nav aria-label="Voice tools">
+          {TABS.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              aria-current={tab === id ? 'page' : undefined}
+              onClick={() => setTab(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
         {error && (
           <div
             role="alert"

@@ -4,7 +4,25 @@
 
 **Aim to submit by 8 pm IST on 29 December 2026.** The [official FAQ](https://www.sarvam.ai/year-end-hackathon/faq) gives the cutoff as midnight at the start of the 30th. The [event page](https://www.sarvam.ai/year-end-hackathon) assigns 90% to judges and 10% to the leaderboard. Its published project score covers functionality, depth of Sarvam use, usefulness, originality and polish. The page does not specify the weights within the judges' 90%.
 
-## The demo to build
+## Current roadmap · 27 December
+
+The [updated plan PDF](output/pdf/GaliGuide-Plan.pdf) includes screenshots and a three-tab rehearsal. The [README](README.md) has the launch commands and a step-by-step test.
+
+| Phase | Status | Scope |
+| --- | --- | --- |
+| 1. Delivery backend | Built | Four fictional Chennai restaurants, server-priced checkout, rider availability, assignment, pickup, delivery, rating and a linked voice session. |
+| 2. Operations | Built | Shared order queue, rider assignment, map, simulator with 500 m and 200 m jumps, cue inspection and help alerts. |
+| 3. Customer and rider | Built | Mobile layouts, address pin, cart, tracking, recording, Tamil and English samples, optional GPS sharing and earbud controls. |
+| 4. Voice and proximity | Next, 28 Dec | Verify real Sarvam audio in both directions. Prepare at 500 m and offer guidance at 200 m after opt-in. Test interruptions. Keep manual start and individual rider-controlled cues. |
+| 5. Submission | 29 Dec | Run the walking trial, report measured outcomes, record the demo and submit with time to spare. |
+
+The local test used mock speech and emulated coordinates. Both language directions completed in Chrome. All 51 backend tests passed, and the production frontend built. Keep this shared demo local. It does not process payments or dispatch real couriers.
+
+## Original voice design and test cases
+
+The following Bengaluru scenario and initial schedule are retained for reference. Use the Chennai roadmap above for current scope and status.
+
+### Original demo
 
 Start with one Bengaluru delivery, a Hinglish customer and a Kannada-speaking rider. Use a fictional order. Let the judge change the gate colour or turn by voice and hear the change on the rider's device.
 

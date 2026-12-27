@@ -1,3 +1,4 @@
+import { Headphones, ArrowRight, RotateCcw, CircleHelp, CheckCircle } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
@@ -35,7 +36,8 @@ function Waveform({ active }) {
 
 function Message({ title, detail, action, onAction }) {
   return (
-    <section className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center gap-4 rounded-[2rem] border border-black bg-black p-6 text-white text-center">
+    <section className="earCard earStart mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center gap-4 rounded-[2rem] border border-black bg-black p-6 text-white text-center">
+      <Headphones size={36} />
       <h2 className="text-3xl font-bold">{title}</h2>
       <p className="text-lg text-neutral-300">{detail}</p>
       {action && (
@@ -184,7 +186,14 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
     return <Message title="Getting directions" detail="Processing directions." />
   }
   if (isDraft(session.status)) {
-    return <Message title="Waiting for confirmation" detail={session.fallback_reason || 'Review the route before starting.'} action="REVIEW DIRECTIONS" onAction={() => goTo('call')} />
+    return (
+      <Message
+        title="Waiting for confirmation"
+        detail={session.fallback_reason || 'Review the route before starting.'}
+        action="REVIEW DIRECTIONS"
+        onAction={() => goTo('call')}
+      />
+    )
   }
   if (session.status === 'AWAITING_VOICE_NOTE') {
     return (
@@ -221,16 +230,25 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
     'min-h-24 rounded-2xl px-2 text-xl font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-40'
 
   return (
-    <section className="mx-auto flex min-h-[80vh] max-w-md flex-col rounded-[2rem] border border-black bg-black p-5 text-white">
-      <p className="text-center text-3xl font-bold tabular-nums text-neutral-300">
-        {session.current_cue_index + 1}/{session.cues.length}
-      </p>
+    <section className="earCard mx-auto flex min-h-[80vh] max-w-md flex-col rounded-[2rem] border border-black bg-black p-5 text-white">
+      <div className="earTop">
+        <Headphones size={18} />
+        {LANGUAGES[cue.language]}
+        <span>
+          Cue {session.current_cue_index + 1} of {session.cues.length}
+        </span>
+      </div>
+      <div className="earProgress">
+        {session.cues.map((c, i) => (
+          <span key={c.id} className={i <= session.current_cue_index ? 'reached' : ''} />
+        ))}
+      </div>
 
       <div className="flex flex-1 items-center justify-center py-6" aria-live="assertive">
         <p
           key={`${cue.id}-${cue.text}`}
           lang={cue.language}
-          className="animate-rise text-center text-5xl font-extrabold leading-tight [overflow-wrap:anywhere]"
+          className="earText animate-rise text-center text-5xl font-extrabold leading-tight [overflow-wrap:anywhere]"
         >
           {cue.text}
         </p>
@@ -244,7 +262,7 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
           notice === 'english' &&
           `No ${LANGUAGES[cue.language]} voice on this device, speaking English`}
         {notice === 'retry' && 'Audio could not play. Tap Repeat to retry.'}
-        {pending !== 'clarify' && notice === 'silent'  && 'This device cannot play speech'}
+        {pending !== 'clarify' && notice === 'silent' && 'This device cannot play speech'}
       </p>
 
       <div className="grid grid-cols-2 gap-3">
@@ -254,6 +272,7 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
           onClick={() => handleCommand('next')}
           className={`${button} bg-white text-black active:bg-neutral-300`}
         >
+          <ArrowRight size={22} />
           {helping ? 'FOUND IT' : isLast ? 'LAST CUE' : 'NEXT CUE'}
         </button>
         <button
@@ -262,6 +281,7 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
           onClick={() => handleCommand('repeat')}
           className={`${button} bg-neutral-800 text-white active:bg-neutral-700`}
         >
+          <RotateCcw size={20} />
           REPEAT
         </button>
         <button
@@ -270,6 +290,7 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
           onClick={() => handleCommand('help')}
           className={`${button} bg-neutral-800 text-white active:bg-neutral-700`}
         >
+          <CircleHelp size={21} />
           {helping ? 'HELP SENT' : 'NEED HELP'}
         </button>
         <button
@@ -278,6 +299,7 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
           onClick={() => act('complete', completeSession)}
           className={`${button} border-2 border-white text-white active:bg-neutral-800`}
         >
+          <CheckCircle size={21} />
           MARK DELIVERED
         </button>
       </div>
@@ -298,7 +320,7 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
         )}
         {micError && <p role="alert">Microphone unavailable. Use the buttons or keys.</p>}
         {voiceOn && <p>Say “next”, “repeat” or “help”. Short sounds are sent to Sarvam.</p>}
-        <p>Space: next · R: repeat · H: help</p>
+        <p className="keyHint">Space to advance · R to repeat · H for help</p>
       </div>
     </section>
   )

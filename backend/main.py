@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 import db
 from config import settings
 from routes.sessions import router
+from routes import deliveries
 from services import orchestrator
 from services.sarvam import SarvamError
 
@@ -27,6 +28,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(router)
+app.include_router(deliveries.router)
 
 
 @app.exception_handler(orchestrator.SessionNotFound)
