@@ -14,21 +14,57 @@ from utils.mock_data import (
 )
 
 
-class MissingStop(SarvamError):
-    """The translated arrival instruction has no stop verb."""
+class WrongInstruction(SarvamError):
+    """The translation reversed or dropped an instruction. Rewording the cue can fix it."""
+
+
+# Mayura has turned "stop" into "don't stop" in real Tamil, Hindi and Kannada responses.
+# Cues are always positive, so any negative wording is wrong.
+NEGATIVE_WORDS = {
+    Language.HINDI: r"(?<!\S)(?:मत|नहीं|नही|ना|न)(?=[\s।.,!]|$)|बंद कर",
+    Language.TAMIL: r"ாதீ|ாதே|வேண்டாம்|கூடாது|வேணாம்",
+    Language.TELUGU: r"కండి|వద్దు|కూడదు",
+    Language.KANNADA: r"ಬೇಡ|ಬ್ಯಾಡ|ಬಾರದು|ಕೂಡದು",
+    Language.MALAYALAM: r"രുത്|വേണ്ട",
+}
+
+
+def check_not_negative(text: str, language: Language) -> None:
+    pattern = NEGATIVE_WORDS.get(language)
+    if pattern and re.search(pattern, text):
+        raise WrongInstruction(
+            f"{language.name.title()} translation added a negative instruction. "
+            "Please review the route."
+        )
+
+
+def source_wordings(cue: str, language: Language) -> tuple[str, str]:
+    """Return the wording Mayura translates most reliably, and another to try if it fails."""
+    # "Go straight past X" can translate as "go through X" or "go from X".
+    source = re.sub(
+        r"^(?:go |continue )?straight past (.+?)[.]?$",
+        r"Pass \1 and continue straight",
+        cue.strip(),
+        flags=re.I,
+    )
+    source = re.sub(
+        r"\b(?:STOP|LEFT|RIGHT|STRAIGHT|PASS)\b", lambda match: match[0].lower(), source
+    )
+    source = source.rstrip(".!?") + "."
+    if language != Language.TAMIL and re.match(r"stop\s", source, re.I):
+        # "Stop opposite X" can translate as "do not stop" or "stop stopping". "Halt" does not.
+        return f"Please halt {source[5:]}", f"Stop there, {source[5:]}"
+    # Mayura can read lowercase "stop opposite ..." as a place name.
+    return source[0].upper() + source[1:], f"Please {source[0].lower()}{source[1:]}"
 
 
 def check_tamil_cue(cue: str, text: str) -> None:
-    # The translation API has turned "Stop" into "don't stop" in real responses.
-    if re.search(r"ாதீ|ாதே|வேண்டாம்|கூடாது|வேணாம்", text):
-        raise SarvamError(
-            "Tamil translation added a negative instruction. Please review the route."
-        )
+    check_not_negative(text, Language.TAMIL)
     # "Bus stop" is a landmark. Only an imperative requires a stop verb.
     if re.match(r"^(?:please )?stop\b", cue.strip(), re.I) and not re.search(
         r"நிறுத்து|நிறுத்தவ|நிறுத்துங்க|நிற்க|நில்ல|ஸ்டாப் பண்ண", text
     ):
-        raise MissingStop("Tamil translation omitted the stop instruction. Please retry confirmation.")
+        raise WrongInstruction("Tamil translation omitted the stop instruction. Please retry confirmation.")
     for word, pattern in (
         ("left", "இடது|இடப்ப|லெஃப்ட்|லெப்ட்"),
         ("right", "வலது|வலப்ப|ரைட்"),
@@ -69,28 +105,17 @@ async def translate_cues(
                 text = result.translated_text.strip()
                 if not text or re.findall(r"\d+", cue) != re.findall(r"\d+", text):
                     raise SarvamError("Translation lost a number or cue. Review the directions.")
+                check_not_negative(text, target_language)
                 if target_language == Language.TAMIL:
                     check_tamil_cue(cue, text)
                 return text
 
             async def translate(cue: str) -> str:
-                if target_language != Language.TAMIL:
-                    return await request_translation(cue, cue)
-                # "Go straight past X" can translate as "go through X".
-                source = re.sub(
-                    r"^(?:go |continue )?straight past (.+?)[.]?$",
-                    r"Pass \1 and continue straight",
-                    cue.strip(),
-                    flags=re.I,
-                )
-                # Mayura can read lowercase "stop opposite ..." as a place name.
-                if re.match(r"^stop\s", source, re.I):
-                    source = "Stop" + source[4:].rstrip(".!?") + "."
-                    try:
-                        return await request_translation(cue, source)
-                    except MissingStop:
-                        source = "Please stop" + source[4:]
-                return await request_translation(cue, source)
+                source, alternative = source_wordings(cue, target_language)
+                try:
+                    return await request_translation(cue, source)
+                except WrongInstruction:
+                    return await request_translation(cue, alternative)
 
             translated = await asyncio.gather(*(translate(cue) for cue in cues))
             return TranslationResult(

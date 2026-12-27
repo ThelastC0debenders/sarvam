@@ -7,14 +7,28 @@ GaliGuide turns local delivery directions into three short cues in the rider's l
 1. In Sarvam API mode select **Tamil to English** or **English to Tamil** in Dispatch to process a sample immediately. To record your own directions, create a delivery or open **Try Hindi to Kannada** and select your languages.
 2. In **Mock demo**, click **Process directions** to try the sample with browser speech. Mock recordings return preset text. To use your own speech, enable Sarvam below.
 3. In **Sarvam API** mode, select **Record directions**, speak for up to 29 seconds, stop, review your recording and select **Process directions**. Microphone access requires localhost, loopback or HTTPS. You can also type or upload WAV, MP3, WebM or MP4 (under 30 seconds, 10 MB maximum).
-4. Answer any follow-up or submit corrections. Check the customer-language summary and the English steps, including the exact turn and entrance. Select **Confirm route and prepare audio**. The mock demo skips confirmation.
-5. Open Rider earbud, press **Start** and use **Next cue** and **Repeat**. Verify the output with a native speaker in a stationary test. Voice controls and automatic location triggers are future work.
+4. Answer the follow-up if the directions were vague. GaliGuide asks one question at most, then hands over to dispatch. Submit any corrections. Check the customer-language summary and the English steps, including the exact turn and entrance. Select **Confirm route and prepare audio**. The mock demo skips confirmation.
+5. Open Rider earbud, press **Start** and use **Next cue** and **Repeat**. Verify the output with a native speaker in a stationary test. Automatic location triggers are future work.
 
 Example for the live pipeline
 
 > Bus stop se aao. Green medical shop cross karo. Pehli nahi, doosri left lena, chai ki dukaan ke paas. Right pe blue gate hai.
 
 The last cue should identify the blue gate on the right as a stop. If a turn number disappears, correct the route before confirming.
+
+## Rider commands
+
+| Action | Key | Say (Sarvam mode) |
+| --- | --- | --- |
+| Next cue | Space | "next", "passed it" |
+| Repeat | R | "repeat" |
+| Help | H | "help", "not here" |
+
+Select **Turn on voice commands** first. Short sounds are then sent to Saaras, which uses credits. The microphone ignores sound while a cue plays. Equivalent words in the six languages are in `backend/services/commands.py`. Help pauses the rider and alerts Dispatch. Mock mode also replaces the cue after a simulated call.
+
+## Cached landmarks
+
+A confirmed route is saved in `landmark_cache`. A later delivery to the same full address skips the customer and goes straight to translation and audio. To share a route between flats, enter the same building and block plus PIN code on each delivery. A rider asking for help removes the saved route. **Update directions** replaces it once confirmed. Mock and Sarvam routes are kept apart.
 
 ## Run locally
 
@@ -81,7 +95,9 @@ From `backend/`, run `.venv/bin/python -m unittest discover -s tests -v`. The te
 | GET | `/api/sessions/{id}/current-cue` | Get the current cue |
 | POST | `/api/sessions/{id}/next` | Move to the next cue |
 | POST | `/api/sessions/{id}/repeat` | Repeat the current cue |
-| POST | `/api/sessions/{id}/clarify` | Simulate a replacement cue in mock mode only |
+| POST | `/api/sessions/{id}/clarify` | Pause and alert dispatch. Mock mode also simulates a replacement cue |
+| POST | `/api/sessions/{id}/resume` | Continue after help |
+| POST | `/api/sessions/{id}/voice-command` | Recognise a spoken command from `audio` |
 | POST | `/api/sessions/{id}/complete` | Mark as delivered |
 | GET | `/api/metrics` | Dashboard metrics |
 | GET | `/api/scenarios` | Demo scenarios |
@@ -113,6 +129,8 @@ frontend/src/
 
 - The mock extractor matches keywords. It cannot reliably interpret arbitrary directions.
 - A model-generated summary or score cannot verify a real route. Check the turn, gate and language manually.
+- Time saved runs from submitting directions to audio being ready, plus any simulated call time. It excludes the time spent speaking, and the 8-minute call is an assumption.
+- Saved routes do not expire and assume the rider starts from the same side.
 - The API's legacy savings estimate uses an assumed 480-second baseline for simulated calls only.
 - The regional-language text needs review by native speakers before real use.
 - There is no authentication, and customer names, phone numbers, transcripts and synthesized clips are stored unencrypted in SQLite. Run it locally only.

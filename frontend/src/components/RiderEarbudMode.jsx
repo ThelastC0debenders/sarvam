@@ -1,9 +1,20 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { clipUrl, clarifyCue, completeSession, nextCue, repeatCue, startNavigation } from '../api/client.js'
+import {
+  clarifyCue,
+  clipUrl,
+  completeSession,
+  nextCue,
+  recogniseCommand,
+  repeatCue,
+  resumeNavigation,
+  startNavigation,
+} from '../api/client.js'
+import { useVoiceCommands } from '../hooks/useVoiceCommands.js'
 import { isDraft, isPipelineRunning, LANGUAGES } from '../utils/languages.js'
 import { cancelSpeech, speak } from '../utils/speech.js'
 
+const KEY_COMMANDS = { ' ': 'next', r: 'repeat', h: 'help' }
 const WAVE_BARS = [0, 0.15, 0.3, 0.1, 0.4, 0.2, 0.35, 0.05, 0.25]
 
 function Waveform({ active }) {
@@ -40,10 +51,14 @@ function Message({ title, detail, action, onAction }) {
   )
 }
 
-export default function RiderEarbudMode({ session, run, applySession, goTo }) {
+export default function RiderEarbudMode({ mode, session, run, applySession, goTo }) {
   const [speaking, setSpeaking] = useState(false)
   const [notice, setNotice] = useState(null)
   const [pending, setPending] = useState(null)
+  const [voiceOn, setVoiceOn] = useState(false)
+  const [micError, setMicError] = useState(false)
+  const busy = useRef(false)
+  const recognising = useRef(false)
 
   const navigating = session?.status === 'NAVIGATING'
   const cue = session?.cues[session.current_cue_index]
@@ -73,12 +88,77 @@ export default function RiderEarbudMode({ session, run, applySession, goTo }) {
     }
   }, [navigating, cue?.id, playCue])
 
+  // The ref blocks a second key press or voice command before React re-renders.
   async function act(name, action) {
+    if (busy.current) return null
+    busy.current = true
     setPending(name)
     const updated = await run(() => action(session.id))
     if (updated) applySession(updated)
+    busy.current = false
     setPending(null)
+    return updated
   }
+
+  const helping = Boolean(session?.help_requested)
+  const isLast = session?.current_cue_index === session?.cues.length - 1
+
+  // Buttons, keys and voice all end up here.
+  async function handleCommand(command) {
+    if (!navigating || busy.current) return
+    if (command === 'repeat') {
+      playCue()
+      act('repeat', repeatCue)
+    } else if (command === 'help' && !helping) {
+      cancelSpeech()
+      setSpeaking(false)
+      act('clarify', clarifyCue)
+    } else if (command === 'next' && helping) {
+      // Found it: hear the same cue again before moving on.
+      if (await act('resume', resumeNavigation)) playCue()
+    } else if (command === 'next' && !isLast) {
+      act('next', nextCue)
+    }
+  }
+
+  const latestCommand = useRef(handleCommand)
+  useEffect(() => {
+    latestCommand.current = handleCommand
+  })
+
+  useEffect(() => {
+    if (!navigating) return undefined
+    function onKey(event) {
+      const command = KEY_COMMANDS[event.key.toLowerCase()]
+      if (!command || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.target.closest?.('input, textarea, select')) return
+      event.preventDefault() // Space would also press a focused button. Enter still does.
+      if (event.type === 'keydown' && !event.repeat) latestCommand.current(command)
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('keyup', onKey)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keyup', onKey)
+    }
+  }, [navigating])
+
+  const voiceAvailable = Boolean(mode && !mode.mock && mode.configured)
+  useVoiceCommands({
+    enabled: voiceOn && navigating && voiceAvailable,
+    paused: speaking || Boolean(pending),
+    onClip: async (clip) => {
+      if (recognising.current) return
+      recognising.current = true
+      const heard = await run(() => recogniseCommand(session.id, clip))
+      recognising.current = false
+      if (heard?.command) latestCommand.current(heard.command)
+    },
+    onError: () => {
+      setVoiceOn(false)
+      setMicError(true)
+    },
+  })
 
   if (!session) {
     return (
@@ -127,7 +207,6 @@ export default function RiderEarbudMode({ session, run, applySession, goTo }) {
     )
   }
 
-  const isLast = session.current_cue_index === session.cues.length - 1
   const button =
     'min-h-24 rounded-2xl px-2 text-xl font-extrabold transition-colors disabled:cursor-not-allowed disabled:opacity-40'
 
@@ -149,7 +228,8 @@ export default function RiderEarbudMode({ session, run, applySession, goTo }) {
 
       <Waveform active={speaking} />
       <p className="mb-4 mt-2 min-h-5 text-center text-sm text-neutral-300" role="status">
-        {pending === 'clarify' && 'Calling the customer'}
+        {pending === 'clarify' && 'Alerting dispatch'}
+        {helping && pending !== 'clarify' && 'Stop somewhere safe. Dispatch has been alerted.'}
         {pending !== 'clarify' &&
           notice === 'english' &&
           `No ${LANGUAGES[cue.language]} voice on this device, speaking English`}
@@ -160,31 +240,28 @@ export default function RiderEarbudMode({ session, run, applySession, goTo }) {
       <div className="grid grid-cols-2 gap-3">
         <button
           type="button"
-          disabled={isLast || Boolean(pending)}
-          onClick={() => act('next', nextCue)}
+          disabled={(isLast && !helping) || Boolean(pending)}
+          onClick={() => handleCommand('next')}
           className={`${button} bg-white text-black active:bg-neutral-300`}
         >
-          {isLast ? 'LAST CUE' : 'NEXT CUE'}
+          {helping ? 'FOUND IT' : isLast ? 'LAST CUE' : 'NEXT CUE'}
         </button>
         <button
           type="button"
           disabled={Boolean(pending)}
-          onClick={() => {
-            playCue()
-            act('repeat', repeatCue)
-          }}
+          onClick={() => handleCommand('repeat')}
           className={`${button} bg-neutral-800 text-white active:bg-neutral-700`}
         >
           REPEAT
         </button>
-        {!audioUrl && <button
+        <button
           type="button"
-          disabled={Boolean(pending)}
-          onClick={() => act('clarify', clarifyCue)}
+          disabled={helping || Boolean(pending)}
+          onClick={() => handleCommand('help')}
           className={`${button} bg-neutral-800 text-white active:bg-neutral-700`}
         >
-          NEED HELP
-        </button>}
+          {helping ? 'HELP SENT' : 'NEED HELP'}
+        </button>
         <button
           type="button"
           disabled={Boolean(pending)}
@@ -193,6 +270,25 @@ export default function RiderEarbudMode({ session, run, applySession, goTo }) {
         >
           MARK DELIVERED
         </button>
+      </div>
+
+      <div className="mt-4 space-y-2 text-center text-sm text-neutral-300">
+        {voiceAvailable && (
+          <button
+            type="button"
+            aria-pressed={voiceOn}
+            className="min-h-11 w-full rounded-xl border border-neutral-500 px-3 font-semibold text-white"
+            onClick={() => {
+              setMicError(false)
+              setVoiceOn(!voiceOn)
+            }}
+          >
+            {voiceOn ? 'Voice commands on' : 'Turn on voice commands'}
+          </button>
+        )}
+        {micError && <p role="alert">Microphone unavailable. Use the buttons or keys.</p>}
+        {voiceOn && <p>Say “next”, “repeat” or “help”. Short sounds are sent to Sarvam.</p>}
+        <p>Space: next · R: repeat · H: help</p>
       </div>
     </section>
   )

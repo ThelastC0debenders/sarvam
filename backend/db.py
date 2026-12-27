@@ -65,10 +65,33 @@ CREATE TABLE IF NOT EXISTS events (
     detail TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS landmark_cache (
+    building_name TEXT NOT NULL,
+    pin_code TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    cues TEXT NOT NULL,
+    original_language TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    hit_count INTEGER NOT NULL DEFAULT 0,
+    cached_at TEXT NOT NULL,
+    PRIMARY KEY (building_name, pin_code, provider)
+);
 CREATE INDEX IF NOT EXISTS idx_landmarks_session ON landmarks(session_id);
 CREATE INDEX IF NOT EXISTS idx_cues_session ON cues(session_id);
 CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id);
 """
+
+# Added after the first release. init_db adds any that an existing database lacks.
+SESSION_COLUMNS = {
+    "building_name": "TEXT",
+    "pin_code": "TEXT",
+    "follow_up_question": "TEXT",
+    "pushback_count": "INTEGER NOT NULL DEFAULT 0",
+    "cache_hit": "INTEGER NOT NULL DEFAULT 0",
+    "help_requested": "INTEGER NOT NULL DEFAULT 0",
+    "directions_started_at": "TEXT",
+    "cues_ready_at": "TEXT",
+}
 
 
 def now() -> str:
@@ -90,10 +113,18 @@ def connect() -> Iterator[sqlite3.Connection]:
 def init_db() -> None:
     with connect() as connection:
         connection.executescript(SCHEMA)
+        existing = {row["name"] for row in connection.execute("PRAGMA table_info(sessions)")}
+        for column, definition in SESSION_COLUMNS.items():
+            if column not in existing:
+                connection.execute(f"ALTER TABLE sessions ADD COLUMN {column} {definition}")
         # A pipeline cannot survive a server restart, so release sessions stuck mid-run.
         connection.execute(
             """
-            UPDATE sessions SET revision = revision + 1, pipeline_stage = NULL, status =
+            UPDATE sessions SET revision = revision + 1, pipeline_stage = NULL,
+                help_requested = 0,
+                cache_hit = cache_hit AND EXISTS
+                    (SELECT 1 FROM cues WHERE cues.session_id = sessions.id),
+                status =
                 CASE WHEN EXISTS (SELECT 1 FROM cues WHERE cues.session_id = sessions.id)
                 THEN 'READY_FOR_RIDER' ELSE 'CREATED' END
             WHERE status IN ('CALLING_CUSTOMER', 'EXTRACTING_LANDMARKS', 'TRANSLATING_CUES')
@@ -179,6 +210,64 @@ def log_event(session_id: str, event_type: str, detail: dict[str, Any] | None = 
         connection.execute(
             "INSERT INTO events (session_id, event_type, detail, created_at) VALUES (?, ?, ?, ?)",
             (session_id, event_type, json.dumps(detail or {}, ensure_ascii=False), now()),
+        )
+
+
+def get_cached_route(building_name: str, pin_code: str, provider: str) -> dict[str, Any] | None:
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT * FROM landmark_cache WHERE building_name = ? AND pin_code = ? AND provider = ?",
+            (building_name, pin_code, provider),
+        ).fetchone()
+    return dict(row) | {"cues": json.loads(row["cues"])} if row else None
+
+
+def save_cached_route(
+    building_name: str,
+    pin_code: str,
+    provider: str,
+    cues: list[dict[str, Any]],
+    original_language: str,
+    confidence: float,
+) -> None:
+    """Store a verified route. Newer directions replace the cues and keep the hit count."""
+    with connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO landmark_cache
+                (building_name, pin_code, provider, cues, original_language, confidence, cached_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (building_name, pin_code, provider) DO UPDATE SET
+                cues = excluded.cues, original_language = excluded.original_language,
+                confidence = excluded.confidence, cached_at = excluded.cached_at
+            """,
+            (
+                building_name,
+                pin_code,
+                provider,
+                json.dumps(cues, ensure_ascii=False),
+                original_language,
+                confidence,
+                now(),
+            ),
+        )
+
+
+def count_cache_hit(building_name: str, pin_code: str, provider: str) -> None:
+    with connect() as connection:
+        connection.execute(
+            "UPDATE landmark_cache SET hit_count = hit_count + 1 "
+            "WHERE building_name = ? AND pin_code = ? AND provider = ?",
+            (building_name, pin_code, provider),
+        )
+
+
+def delete_cached_route(building_name: str, pin_code: str, provider: str) -> None:
+    with connect() as connection:
+        connection.execute(
+            "DELETE FROM landmark_cache "
+            "WHERE building_name = ? AND pin_code = ? AND provider = ?",
+            (building_name, pin_code, provider),
         )
 
 

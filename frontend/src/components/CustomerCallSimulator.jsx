@@ -82,10 +82,11 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
   const completed = session.status === 'COMPLETED'
   const draft = isDraft(session.status)
   const review = session.status === 'AWAITING_CONFIRMATION'
-  const locked = inCall || completed || session.status === 'NAVIGATING'
+  const locked = inCall || completed || (session.status === 'NAVIGATING' && !session.help_requested)
   const disabled = locked || recording
   const canCall = !disabled && (audio || transcript.trim())
-  const replyTo = draft && !mode?.mock ? session.revision : null
+  const replyTo = draft ? session.revision : null
+  const question = session.follow_up_question
 
   async function confirm() {
     setBusy(true)
@@ -137,7 +138,7 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
           <p className="text-sm text-neutral-600">Use a recording under 30 seconds. Submitting sends it to Sarvam. No phone call is placed.</p>
         )}
         {!audio && <VoiceRecorder disabled={locked} onBusy={setRecording} onRecorded={setAudio} />}
-        {!replyTo && <div>
+        {(!replyTo || mode?.mock) && <div>
           <p className="text-sm text-neutral-700">Presets</p>
           <div className="mt-2 flex flex-wrap gap-2">
             {scenarios.map((scenario) => (
@@ -160,7 +161,7 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
         </div>}
 
         <label className="field-label">
-          {replyTo ? 'Add a clarification or correction' : 'Directions'}
+          {question ? 'Customer’s answer' : replyTo ? 'Add a clarification or correction' : 'Directions'}
           <textarea
             className="field"
             rows={3}
@@ -231,7 +232,15 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
               </ol>
             </>
           )}
-          {session.fallback_needed && !inCall && (
+          {question && !inCall && (
+            <Bubble from="agent" lang={session.customer_language}>{question}</Bubble>
+          )}
+          {review && extraction.output.is_ambiguous && !inCall && (
+            <p className="text-center text-sm font-semibold">
+              These directions are uncertain. Check every step with the customer.
+            </p>
+          )}
+          {session.fallback_needed && !question && !inCall && (
             <p className="text-center text-sm font-semibold">{session.fallback_reason}</p>
           )}
         </div>

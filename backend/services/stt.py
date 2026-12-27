@@ -6,6 +6,10 @@ from models import Language, TranscriptResult
 from utils.mock_data import STT_SAMPLES
 
 
+class NoSpeech(SarvamError):
+    """The recording holds no recognisable words."""
+
+
 async def transcribe_audio(audio: bytes, filename: str, language: Language) -> TranscriptResult:
     """Transcribe customer speech. The mock ignores the audio and returns a sample transcript."""
     if not audio:
@@ -20,7 +24,7 @@ async def transcribe_audio(audio: bytes, filename: str, language: Language) -> T
                 language_code=language.value,
             )
             if not result.transcript.strip():
-                raise SarvamError("No speech detected. Please record your directions again.")
+                raise NoSpeech("No speech detected. Please record your directions again.")
             return TranscriptResult(
                 transcript=result.transcript.strip(),
                 language_code=language,

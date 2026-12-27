@@ -94,6 +94,8 @@ class ExtractionResult(BaseModel):
     confidence: float = Field(ge=0, le=1)
     fallback_needed: bool
     fallback_reason: str | None = None
+    is_ambiguous: bool = False
+    follow_up_question: str | None = None
     readback: str | None = None
     provider: str
 
@@ -133,6 +135,16 @@ class SessionCreate(BaseModel):
     raw_address: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
     ]
+    # Optional. Together they let every flat in one building share its cached cues.
+    building_name: ShortText | None = None
+    pin_code: Annotated[
+        str, StringConstraints(strip_whitespace=True, pattern=r"^[1-9][0-9]{5}$")
+    ] | None = None
+
+    @field_validator("building_name", "pin_code", mode="before")
+    @classmethod
+    def blank_is_missing(cls, value: Any) -> Any:
+        return None if isinstance(value, str) and not value.strip() else value
 
 
 class LandmarkOut(BaseModel):
@@ -164,6 +176,10 @@ class SessionSummary(SessionCreate):
     confidence: float | None
     fallback_needed: bool
     fallback_reason: str | None
+    follow_up_question: str | None
+    pushback_count: int
+    cache_hit: bool
+    help_requested: bool
     current_cue_index: int
     repeat_count: int
     clarify_count: int
@@ -173,6 +189,9 @@ class SessionSummary(SessionCreate):
     created_at: str
     updated_at: str
     completed_at: str | None
+    # Directions first submitted, and cues ready to play. Drives the time-saved estimate.
+    directions_started_at: str | None
+    cues_ready_at: str | None
 
 
 class SessionDetail(SessionSummary):
@@ -191,6 +210,10 @@ class CurrentCue(BaseModel):
     total_steps: int
     is_last: bool
     cue: CueOut
+
+
+class VoiceCommand(BaseModel):
+    command: Literal["next", "repeat", "help"] | None
 
 
 class LanguagePair(BaseModel):

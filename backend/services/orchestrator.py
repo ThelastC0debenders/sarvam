@@ -16,11 +16,14 @@ from models import (
     LANDMARK_COUNT,
     Language,
     PipelineStage,
+    SessionCreate,
     SessionDetail,
     SessionStatus,
 )
+from services import landmark_cache
+from services.commands import Command, parse_command
 from services.llm import clarify_cue, extract_landmarks
-from services.stt import transcribe_audio
+from services.stt import NoSpeech, transcribe_audio
 from services.translate import translate_cues
 from services.tts import synthesize_cue
 from services.voice_agent import initiate_outbound_call
@@ -30,6 +33,8 @@ logger = logging.getLogger(__name__)
 DRAFT_STATES = {SessionStatus.NEEDS_CLARIFICATION, SessionStatus.AWAITING_CONFIRMATION}
 CALLABLE_STATES = DRAFT_STATES | {SessionStatus.CREATED, SessionStatus.READY_FOR_RIDER}
 RIDER_STATES = {SessionStatus.READY_FOR_RIDER, SessionStatus.NAVIGATING}
+# One question per set of directions, so a customer is never asked in a loop.
+MAX_FOLLOW_UPS = 1
 
 
 class SessionNotFound(Exception):
@@ -115,8 +120,61 @@ def restore(session: dict[str, Any], tracker: StageTracker, error: Exception) ->
         status=session["status"],
         pipeline_stage=session["pipeline_stage"],
         trace=session["trace"],
+        directions_started_at=session["directions_started_at"],
+        cues_ready_at=session["cues_ready_at"],
     )
     db.log_event(session["id"], "PIPELINE_FAILED", {"stage": tracker.stage, "error": reason})
+
+
+def start_session(data: SessionCreate) -> tuple[dict[str, Any], ExtractionResult | None]:
+    """Create a session. A cached route is returned for serve_cached_route to prepare."""
+    session = load(db.create_session(data))
+    route = landmark_cache.find(session)
+    if route is None:
+        return session, None
+    # Claim the session now so nobody starts a customer call while the audio is prepared.
+    skipped = {"status": "skipped", "output": {"source": "landmark_cache"}}
+    db.update_session(
+        session["id"],
+        status=SessionStatus.TRANSLATING_CUES,
+        cache_hit=True,
+        directions_started_at=db.now(),
+        trace={
+            PipelineStage.CALLING: skipped,
+            PipelineStage.STT: skipped,
+            PipelineStage.LANDMARK_EXTRACTION: {
+                "status": "skipped",
+                "output": route.model_dump(mode="json"),
+            },
+        },
+    )
+    return load(session["id"]), route
+
+
+async def serve_cached_route(session: dict[str, Any], route: ExtractionResult) -> None:
+    """Translate and voice a cached route. On failure the normal customer flow takes over."""
+    session_id = session["id"]
+    tracker = StageTracker(session_id)
+    tracker.trace = dict(session["trace"])
+    try:
+        await publish(
+            session,
+            tracker,
+            route,
+            None,
+            Language(session["customer_language"]),
+            Language(session["rider_language"]),
+            0,
+            cache_hit=True,
+        )
+    except Exception as error:
+        logger.warning("Cached route failed for session %s: %s", session_id, type(error).__name__)
+        fresh = {"status": SessionStatus.CREATED, "pipeline_stage": None, "trace": {}}
+        restore(session | fresh | {"directions_started_at": None}, tracker, error)
+        db.update_session(session_id, cache_hit=False)
+        await broadcast(session_id)
+    else:
+        landmark_cache.count_hit(session)
 
 
 async def run_pipeline(
@@ -130,7 +188,11 @@ async def run_pipeline(
 ) -> dict[str, Any]:
     """Collect typed or recorded directions. This endpoint never dials a phone."""
     session = load(session_id)
-    if session["status"] not in CALLABLE_STATES:
+    # A rider who asked for help is stationary, so dispatch may re-ask the customer.
+    waiting_for_help = (
+        session["status"] == SessionStatus.NAVIGATING and session["help_requested"]
+    )
+    if session["status"] not in CALLABLE_STATES and not waiting_for_help:
         raise InvalidTransition(f"Cannot replace directions while {session['status']}")
     if reply_to is not None and (
         session["revision"] != reply_to or session["status"] not in DRAFT_STATES
@@ -139,8 +201,13 @@ async def run_pipeline(
 
     customer_language = Language(customer_language or session["customer_language"])
     rider_language = Language(rider_language or session["rider_language"])
+    follow_ups = session["pushback_count"] if reply_to is not None else 0
     tracker = StageTracker(session_id)
     try:
+        started = session["directions_started_at"] if reply_to is not None else None
+        db.update_session(
+            session_id, directions_started_at=started or db.now(), cues_ready_at=None
+        )
         await tracker.start(PipelineStage.CALLING, SessionStatus.CALLING_CUSTOMER)
         seconds = 0
         if settings.use_mock_sarvam:
@@ -165,7 +232,9 @@ async def run_pipeline(
             raise InvalidTransition("Please provide a fresh description under 4000 characters.")
 
         await tracker.start(PipelineStage.LANDMARK_EXTRACTION, SessionStatus.EXTRACTING_LANDMARKS)
-        extraction = await extract_landmarks(transcript, customer_language)
+        extraction = await extract_landmarks(
+            transcript, customer_language, final_turn=follow_ups >= MAX_FOLLOW_UPS
+        )
         await tracker.finish(extraction.model_dump(mode="json"))
         if extraction.fallback_needed or not settings.use_mock_sarvam:
             status = (
@@ -173,6 +242,11 @@ async def run_pipeline(
                 if extraction.fallback_needed
                 else SessionStatus.AWAITING_CONFIRMATION
             )
+            if extraction.follow_up_question:
+                follow_ups += 1
+                db.log_event(
+                    session_id, "FOLLOW_UP_ASKED", {"question": extraction.follow_up_question}
+                )
             db.replace_cues(session_id, [], [], [])
             db.update_session(
                 session_id,
@@ -184,6 +258,10 @@ async def run_pipeline(
                 confidence=extraction.confidence,
                 fallback_needed=extraction.fallback_needed,
                 fallback_reason=extraction.fallback_reason,
+                follow_up_question=extraction.follow_up_question,
+                pushback_count=follow_ups,
+                cache_hit=False,
+                help_requested=False,
                 current_cue_index=0,
             )
             return await broadcast(session_id)
@@ -228,10 +306,11 @@ async def publish(
     session: dict[str, Any],
     tracker: StageTracker,
     extraction: ExtractionResult,
-    transcript: str,
+    transcript: str | None,
     customer_language: Language,
     rider_language: Language,
     seconds: int,
+    cache_hit: bool = False,
 ) -> dict[str, Any]:
     if extraction.fallback_needed or len(extraction.landmarks) != LANDMARK_COUNT:
         raise InvalidTransition("The route needs clarification.")
@@ -251,7 +330,12 @@ async def publish(
         "duration_ms": 0,
         "output": {"cue_count": len(clips)},
     }
-    db.log_event(session_id, "MOCK_CALL_COMPLETED" if seconds else "ROUTE_CONFIRMED")
+    if cache_hit:
+        db.log_event(session_id, "CACHED_ROUTE_SERVED")
+    else:
+        db.log_event(session_id, "MOCK_CALL_COMPLETED" if seconds else "ROUTE_CONFIRMED")
+        if not extraction.is_ambiguous:
+            landmark_cache.save(session, extraction, customer_language)
     db.update_session(
         session_id,
         status=SessionStatus.READY_FOR_RIDER,
@@ -263,6 +347,10 @@ async def publish(
         confidence=extraction.confidence,
         fallback_needed=False,
         fallback_reason=None,
+        follow_up_question=None,
+        cache_hit=cache_hit,
+        help_requested=False,
+        cues_ready_at=db.now(),
         current_cue_index=0,
         call_duration_seconds=session["call_duration_seconds"] + seconds,
     )
@@ -293,6 +381,8 @@ async def start_navigation(session_id: str) -> dict[str, Any]:
 
 async def next_cue(session_id: str) -> dict[str, Any]:
     session = load_for_rider(session_id)
+    if session["help_requested"]:
+        raise InvalidTransition("Find the landmark first, then continue.")
     index = session["current_cue_index"] + 1
     if index >= len(session["cues"]):
         raise InvalidTransition("Already at the last cue")
@@ -311,19 +401,25 @@ async def repeat_cue(session_id: str) -> dict[str, Any]:
 
 
 async def request_clarification(session_id: str) -> dict[str, Any]:
-    """Call the customer again about the current landmark and replace the cue."""
+    """Pause the rider and alert dispatch. Mock mode also simulates re-asking the customer."""
     session = load_for_rider(session_id)
-    if not settings.use_mock_sarvam or session["cues"][0]["audio"]["provider"] != "mock":
-        raise InvalidTransition("Pause navigation and verify the last known landmark.")
+    if session["help_requested"]:
+        return session
     index = session["current_cue_index"]
     cue = session["cues"][index]
     landmark = session["landmarks"][index]
     language = Language(session["rider_language"])
 
     begin_navigation(session)
+    # These cues have just failed a rider, so the next delivery must ask the customer.
+    landmark_cache.forget(session)
     db.log_event(session_id, "CLARIFICATION_REQUESTED", {"step": index + 1})
-    db.update_session(session_id, clarify_count=session["clarify_count"] + 1)
-    await broadcast(session_id)
+    db.update_session(
+        session_id, clarify_count=session["clarify_count"] + 1, help_requested=True
+    )
+    alerted = await broadcast(session_id)
+    if not settings.use_mock_sarvam or cue["audio"]["provider"] != "mock":
+        return alerted  # No live phone line: dispatch re-asks the customer for directions.
 
     call = await initiate_outbound_call(
         session["customer_phone"],
@@ -347,12 +443,41 @@ async def request_clarification(session_id: str) -> dict[str, Any]:
     db.update_session(
         session_id,
         call_duration_seconds=latest["call_duration_seconds"] + call.duration_seconds,
+        help_requested=False,
     )
     return await broadcast(session_id)
+
+
+async def resume_navigation(session_id: str) -> dict[str, Any]:
+    """The rider found the landmark, so continue from the same cue."""
+    session = load_for_rider(session_id)
+    if session["help_requested"]:
+        db.log_event(session_id, "HELP_RESOLVED", {"step": session["current_cue_index"] + 1})
+        db.update_session(session_id, help_requested=False)
+    return await broadcast(session_id)
+
+
+async def recognise_command(session_id: str, audio: bytes, filename: str) -> Command | None:
+    """Recognise a spoken command. The rider's device then acts on it like a button press."""
+    session = load(session_id)
+    if session["status"] != SessionStatus.NAVIGATING:
+        raise InvalidTransition("Voice commands work only while navigating.")
+    if settings.use_mock_sarvam:
+        raise InvalidTransition("Voice commands need Sarvam mode. Use the buttons or keys.")
+    try:
+        speech = await transcribe_audio(audio, filename, Language(session["rider_language"]))
+    except NoSpeech:
+        return None
+    return parse_command(speech.transcript)
 
 
 async def complete_session(session_id: str) -> dict[str, Any]:
     load_for_rider(session_id)
     db.log_event(session_id, "DELIVERED")
-    db.update_session(session_id, status=SessionStatus.COMPLETED, completed_at=db.now())
+    db.update_session(
+        session_id,
+        status=SessionStatus.COMPLETED,
+        completed_at=db.now(),
+        help_requested=False,
+    )
     return await broadcast(session_id)

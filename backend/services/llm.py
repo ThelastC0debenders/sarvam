@@ -4,7 +4,13 @@ from dataclasses import dataclass
 
 from config import settings
 from models import LANDMARK_COUNT, Language, CueAction, ExtractedLandmark, ExtractionResult
-from services.route_draft import extract_draft, missing_numbered_turn
+from services.route_draft import (
+    FILLER_RIGHT,
+    FOLLOW_UP_QUESTIONS,
+    UNRESOLVED,
+    extract_draft,
+    missing_numbered_turn,
+)
 from utils.mock_data import (
     CLARIFY_TEMPLATE,
     COLOURS,
@@ -15,13 +21,24 @@ from utils.mock_data import (
 )
 
 
-async def extract_landmarks(transcript: str, language: Language = EN) -> ExtractionResult:
-    """Turn messy, code-mixed directions into exactly 3 landmarks with short English cues."""
+async def extract_landmarks(
+    transcript: str, language: Language = EN, final_turn: bool = False
+) -> ExtractionResult:
+    """Turn messy, code-mixed directions into exactly 3 landmarks with short English cues.
+
+    Vague directions return one follow-up question, unless this is already the final turn.
+    """
     if not settings.use_mock_sarvam:
-        return await extract_draft(transcript, language)
+        return await extract_draft(transcript, language, final_turn)
 
     await asyncio.sleep(settings.mock_latency_seconds)
-    return _mock_extract(transcript)
+    result = _mock_extract(transcript)
+    if result.is_ambiguous:
+        if final_turn:
+            result.fallback_reason = UNRESOLVED
+        else:
+            result.follow_up_question = FOLLOW_UP_QUESTIONS[language]
+    return result
 
 
 async def clarify_cue(landmark: str, is_placeholder: bool) -> str:
@@ -35,9 +52,6 @@ async def clarify_cue(landmark: str, is_placeholder: bool) -> str:
 CLAUSE_BREAK = re.compile(
     r"[.,;!?।\n]+|\b(?:and|then|aur|phir|uske baad|appuram|tarvata|aamele|pinne)\b",
     re.IGNORECASE,
-)
-FILLER_RIGHT = re.compile(
-    r"\bright (?=next|opposite|behind|near|beside|in front|before|after)", re.IGNORECASE
 )
 
 # (action, side of the word its landmark sits on, words). English prepositions come before the
@@ -171,16 +185,20 @@ def _mock_extract(transcript: str) -> ExtractionResult:
     detailed = sum(1 for mention in chosen if mention.score > 0)
     confidence = round(min(0.3 + 0.15 * len(chosen) + 0.07 * detailed, 0.96), 2)
     reason = None
+    ambiguous = False
     if missing_numbered_turn(transcript, landmarks):
         reason = "Demo mode cannot verify numbered turns. Use Sarvam mode for this route."
     elif len(chosen) < LANDMARK_COUNT:
         reason = f"Found {len(chosen)} of {LANDMARK_COUNT} landmarks"
+        ambiguous = True
     elif confidence < settings.confidence_threshold:
         reason = "The landmarks have no directions or distinguishing details"
+        ambiguous = True
     return ExtractionResult(
         landmarks=landmarks,
         confidence=confidence,
         fallback_needed=reason is not None,
         fallback_reason=reason,
+        is_ambiguous=ambiguous,
         provider="mock",
     )

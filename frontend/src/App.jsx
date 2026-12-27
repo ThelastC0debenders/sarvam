@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { getMode, listScenarios } from './api/client.js'
 import CustomerCallSimulator from './components/CustomerCallSimulator.jsx'
 import DispatchPipeline from './components/DispatchPipeline.jsx'
+import JourneyBar from './components/JourneyBar.jsx'
 import MetricsDashboard from './components/MetricsDashboard.jsx'
 import RiderEarbudMode from './components/RiderEarbudMode.jsx'
 import { useSessionSocket } from './hooks/useSessionSocket.js'
@@ -125,6 +126,9 @@ export default function App() {
               </button>
             </span>
           </div>
+        )}
+        {session && tab !== 'metrics' && (
+          <JourneyBar session={session} baseline={mode?.baseline_call_seconds} />
         )}
         <div key={tab} className="animate-rise">
           {tab === 'dispatch' && <DispatchPipeline {...shared} />}
