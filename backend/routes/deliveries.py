@@ -1,8 +1,8 @@
-from fastapi import APIRouter, BackgroundTasks, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 from models import Language
-from services import delivery, orchestrator
+from services import delivery, landmark_cache, orchestrator
 
 router = APIRouter()
 
@@ -32,13 +32,13 @@ async def update_driver(rider: str, profile: Profile):
 
 
 @router.post("/api/v1/orders/{order_id}")
-async def update(order_id: int, cmd: delivery.Action, tasks: BackgroundTasks):
+async def update(order_id: int, cmd: delivery.Action):
     session_id = delivery.change(order_id, cmd)
-    if cmd.action == "accept":
-        session, route = orchestrator.prepare_session(session_id)
-        if route:
-            tasks.add_task(orchestrator.serve_cached_route, session, route)
-    if cmd.action == "deliver":
+    if cmd.action == "fail" and cmd.reason == "address" and session_id:
+        # These directions did not lead to the door, so the next order must ask again.
+        landmark_cache.forget(orchestrator.load(session_id))
+    await orchestrator.activate_due()
+    if cmd.action in ("deliver", "fail", "cancel") and session_id:
         await orchestrator.broadcast(session_id)
     else:
         await delivery.notify()

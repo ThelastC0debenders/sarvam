@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -11,13 +13,26 @@ from routes import deliveries
 from services import orchestrator
 from services.sarvam import SarvamError
 
+logger = logging.getLogger(__name__)
 SESSION_NOT_FOUND_CODE = 4404
+
+
+async def watch_last_mile() -> None:
+    """Simulated riders move between requests, so check for arrivals on a timer too."""
+    while True:
+        await asyncio.sleep(1)
+        try:
+            await orchestrator.activate_due()
+        except Exception:  # One bad tick must not stop guidance for later deliveries.
+            logger.exception("Last-mile check failed")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     db.init_db()
+    watcher = asyncio.create_task(watch_last_mile())
     yield
+    watcher.cancel()
 
 
 app = FastAPI(title="GaliGuide API", lifespan=lifespan)

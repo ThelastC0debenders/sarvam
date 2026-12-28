@@ -372,18 +372,18 @@
 .gg .timeline {
   padding-top: 6px;
 }
-.gg .timeline > div {
+.gg .timeline > li {
   position: relative;
   border-left: 2px solid #d9ebe5;
   padding: 0 0 15px 16px;
   margin-left: 5px;
   font-size: 13px;
 }
-.gg .timeline > div:last-child {
+.gg .timeline > li:last-child {
   padding-bottom: 0;
   border-color: transparent;
 }
-.gg .timeline > div:before {
+.gg .timeline > li:before {
   position: absolute;
   content: '';
   width: 9px;
@@ -1707,5 +1707,335 @@ body:has(.mapbox.expanded) {
   }
   .gg .controls .launch {
     justify-self: center;
+  }
+}
+
+/* Live operations */
+.gg .kpis {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin-bottom: 20px;
+}
+.gg .kpi {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 15px 20px;
+  text-align: left;
+  color: var(--muted);
+  font-weight: 680;
+}
+.gg .kpi svg {
+  color: var(--green);
+  flex-shrink: 0;
+}
+.gg .kpi b {
+  margin-left: auto;
+  font-size: 25px;
+  line-height: 1.2;
+  font-weight: 800;
+  color: var(--ink);
+}
+.gg .kpi:hover {
+  border-color: #add9c7;
+}
+.gg .kpi.urgent {
+  background: #fff2ec;
+  border-color: #f3c9b8;
+}
+.gg .kpi.urgent :is(b, svg) {
+  color: #a43913;
+}
+.gg .issues {
+  display: grid;
+  gap: 6px;
+  color: #a43913;
+  font-size: 13px;
+  font-weight: 700;
+}
+.gg .issues li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.gg .strip .orderInfo > :is(.issues, .timeline, .intervene) {
+  grid-column: 1/-1;
+}
+.gg .timeline > .next {
+  color: var(--muted);
+}
+.gg .timeline > :is(.next, .now):before {
+  background: white;
+  border: 2px solid #b9cdc6;
+}
+.gg .timeline > .now {
+  font-weight: 760;
+}
+.gg .timeline > .now:before {
+  border-color: #128563;
+  box-shadow: 0 0 0 4px var(--mint);
+}
+.gg .timeline > .stopped:before {
+  background: #c2401d;
+}
+.gg .intervene .row {
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.gg .intervene select {
+  width: auto;
+}
+.gg .danger {
+  color: #a4260f;
+}
+.gg .gg-marker.other {
+  background: #c7ff76;
+  border: 3px solid #143c31;
+  cursor: pointer;
+}
+.gg .requestStatus {
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--paper);
+  font-weight: 650;
+}
+.gg .cue em {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  font-style: normal;
+  font-weight: 650;
+}
+.gg .cue em.found {
+  color: var(--green);
+}
+.gg .cue em.lost {
+  color: #a4260f;
+}
+.gg .segments button b {
+  margin-left: 3px;
+}
+.gg .performance {
+  padding: 22px 23px;
+}
+.gg .performance dl {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 20px;
+}
+.gg .performance dt {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.gg .performance dd {
+  font-size: 23px;
+  font-weight: 800;
+  letter-spacing: -0.6px;
+}
+.gg .performance dd small {
+  display: block;
+  letter-spacing: 0;
+  font-weight: 550;
+}
+.gg .performance table {
+  width: 100%;
+  margin: 24px 0 12px;
+  text-align: left;
+  font-size: 13px;
+}
+.gg .performance :is(td, th) {
+  padding: 10px 8px 10px 0;
+  border-top: 1px solid var(--line);
+}
+.gg .performance th {
+  color: var(--muted);
+  font-weight: 650;
+}
+
+/* Customer and rider apps */
+.gg .brand small {
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.gg .topbar .wrap:not(:has(nav)) {
+  padding-block: 13px;
+}
+.gg .visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.gg .voiceRequest {
+  display: flex;
+  gap: 15px;
+  padding: 18px;
+  border-radius: 14px;
+  background: linear-gradient(115deg, #082e29, #075343);
+  color: white;
+}
+.gg main .voiceRequest p:not([class]) {
+  color: #d3ede5;
+  margin-top: 5px;
+}
+.gg .voiceRequest i {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: #c7ff76;
+  color: #0c3128;
+  animation: ring 1.6s infinite;
+}
+.gg .voiceRequest .link {
+  color: #c7ff76;
+  margin-top: 10px;
+  display: inline-flex;
+}
+.gg .replyNow {
+  position: sticky;
+  z-index: 1500;
+  top: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: min(92%, 520px);
+  margin: 12px auto;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #c7ff76;
+  color: #0c3128;
+  font-weight: 780;
+  box-shadow: 0 5px 18px #10251f26;
+}
+@keyframes ring {
+  0% {
+    box-shadow: 0 0 0 0 #c7ff7688;
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 16px #c7ff7600;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .gg .voiceRequest i {
+    animation: none;
+  }
+}
+.gg .ride {
+  gap: 10px;
+}
+.gg .ride .segments button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  font-size: 13px;
+}
+.gg .lastMile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 11px;
+  background: var(--paper);
+}
+.gg .lastMile svg {
+  flex-shrink: 0;
+  color: var(--green);
+}
+.gg .lastMile.active {
+  background: var(--mint);
+}
+.gg main .lastMile.active p:not([class]) {
+  color: var(--ink);
+  font-weight: 700;
+}
+.gg .problem {
+  margin-top: 12px;
+  gap: 10px;
+}
+.gg .handsFree .switch {
+  flex-shrink: 0;
+}
+.gg .riderPage:has(.earCard) .handsFree {
+  display: none;
+}
+@media (max-width: 900px) {
+  .gg .performance dl {
+    grid-template-columns: 1fr 1fr;
+  }
+  .gg .segments {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 590px) {
+  .gg .kpis {
+    gap: 8px;
+  }
+  .gg .kpi {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    padding: 12px;
+    font-size: 12px;
+  }
+  .gg .kpi b {
+    margin: 0;
+  }
+  .gg .kpi svg {
+    display: none;
+  }
+  .gg .tableTabs {
+    gap: 14px;
+  }
+}
+@media (min-width: 901px) {
+  /* Six steps read left to right under the map. */
+  .gg .strip .timeline {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+  }
+  .gg .strip .timeline > li {
+    display: block;
+    border: 0;
+    margin: 0;
+    padding: 17px 8px 0 0;
+  }
+  .gg .strip .timeline > li:before {
+    left: 0;
+    top: 0;
+    z-index: 1;
+  }
+  .gg .strip .timeline > li:not(:last-child):after {
+    content: '';
+    position: absolute;
+    left: 9px;
+    right: 0;
+    top: 4px;
+    height: 2px;
+    background: #d9ebe5;
+  }
+  .gg .strip .timeline small {
+    display: block;
+  }
+}
+@media (max-width: 720px) {
+  .gg .tableTabs button {
+    white-space: nowrap;
+  }
+  .gg .tableTabs svg,
+  .gg .tableTop .summaryCounts {
+    display: none;
   }
 }

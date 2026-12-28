@@ -1,6 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -16,6 +17,14 @@ class Settings(BaseSettings):
     mock_latency_seconds: float = 0.4
     confidence_threshold: float = 0.8
     baseline_call_seconds: int = 480
+
+    # Last-mile guidance starts by itself once the rider is this close to the drop-off.
+    activation_radius_m: float = Field(default=200, ge=50, le=1000)
+    # Orders open for longer than this are shown as running late.
+    delivery_promise_minutes: float = Field(default=30, gt=0)
+    # Dispatch is alerted when nobody responds to an order or a voice request in time.
+    assign_alert_seconds: int = 120
+    request_alert_seconds: int = 60
 
     # Recordings whose speech is less than this many dB above the background count as noisy.
     min_snr_db: float = 8

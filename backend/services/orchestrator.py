@@ -200,6 +200,61 @@ async def serve_cached_route(session: dict[str, Any], route: ExtractionResult) -
         landmark_cache.count_hit(session)
 
 
+# --- Automatic last-mile activation ---
+
+# asyncio keeps only weak references to tasks, so hold them until they finish.
+last_mile_tasks: set[asyncio.Task[None]] = set()
+
+
+async def activate_due() -> None:
+    """Start guidance for every rider who has just come within the activation radius."""
+    claimed = delivery.claim_due()
+    for session_id in claimed:
+        task = asyncio.create_task(begin_last_mile(session_id))
+        last_mile_tasks.add(task)
+        task.add_done_callback(last_mile_tasks.discard)
+    if claimed:
+        await delivery.notify()
+
+
+async def begin_last_mile(session_id: str) -> None:
+    """Use confirmed directions if there are any. Otherwise ask the customer for them."""
+    try:
+        db.log_event(session_id, "LAST_MILE_STARTED")
+        # Directions shared early are already prepared or on their way.
+        if load(session_id)["status"] == SessionStatus.CREATED:
+            # It may have become dark since the rider accepted.
+            db.update_session(session_id, light=period())
+            session, route = prepare_session(session_id)
+            if route:
+                await serve_cached_route(session, route)
+            await request_directions(session_id)
+        await broadcast(session_id)
+    except Exception as error:
+        logger.warning("Last mile failed for session %s: %s", session_id, type(error).__name__)
+
+
+async def request_directions(session_id: str) -> None:
+    """Send the spoken question to the customer's app. This never dials a phone."""
+    session = load(session_id)
+    if session["status"] != SessionStatus.CREATED:
+        return
+    language = Language(session["customer_language"])
+    prompt = opening_prompt(session["customer_name"], language, session["light"])
+    audio_url = None
+    try:
+        clip = await asyncio.wait_for(synthesize_cue(prompt, language), 8)
+        if clip.content:
+            db.save_audio(session_id, clip)
+            audio_url = clip.audio_url
+    except Exception as error:  # The app still shows the question and can read it aloud.
+        logger.warning("No voice for the request in %s: %s", session_id, type(error).__name__)
+    if load(session_id)["status"] == SessionStatus.CREATED:
+        db.log_event(
+            session_id, "DIRECTIONS_REQUESTED", {"prompt": prompt, "audio_url": audio_url}
+        )
+
+
 async def claim_call(session_id: str) -> dict[str, Any]:
     """Reserve the session for a call and return it as it was, ready for call_customer."""
     session = load(session_id)
@@ -526,6 +581,8 @@ def begin_navigation(session: dict[str, Any]) -> None:
     if session["status"] == SessionStatus.READY_FOR_RIDER:
         db.log_event(session["id"], "NAVIGATION_STARTED")
         db.update_session(session["id"], status=SessionStatus.NAVIGATING)
+        if session.get("delivery_id"):
+            delivery.resume_held(session["id"])
 
 
 async def start_navigation(session_id: str) -> dict[str, Any]:

@@ -66,7 +66,9 @@ CREATE TABLE IF NOT EXISTS deliveries (
     session TEXT UNIQUE REFERENCES sessions(id),
     payload TEXT NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS one_job ON deliveries(rider) WHERE state != 'delivered';
+DROP INDEX IF EXISTS one_job;
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_job ON deliveries(rider)
+    WHERE state NOT IN ('delivered', 'failed', 'cancelled');
 CREATE TABLE IF NOT EXISTS landmarks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -242,6 +244,13 @@ def replace_cues(
             )
 
 
+def save_audio(session_id: str, clip: AudioResult) -> None:
+    with connect() as connection:
+        connection.execute(
+            "INSERT INTO audio_clips VALUES (?, ?, ?)", (clip.audio_id, session_id, clip.content)
+        )
+
+
 def get_audio(audio_id: str) -> bytes | None:
     with connect() as connection:
         row = connection.execute("SELECT content FROM audio_clips WHERE id = ?", (audio_id,)).fetchone()
@@ -340,7 +349,9 @@ def get_session(session_id: str) -> dict[str, Any] | None:
             return [dict(child) for child in connection.execute(query, (session_id,))]
 
         delivery = connection.execute(
-            "SELECT id,json_extract(payload,'$.reuse') AS reuse FROM deliveries WHERE session=?", (session_id,)
+            "SELECT id, json_extract(payload,'$.reuse') AS reuse, "
+            "json_extract(payload,'$.pin') AS pin FROM deliveries WHERE session=?",
+            (session_id,),
         ).fetchone()
         landmarks = children("landmarks", "position")
         cues = children("cues", "position")
@@ -353,6 +364,7 @@ def get_session(session_id: str) -> dict[str, Any] | None:
     return dict(row) | {
         "delivery_id": delivery["id"] if delivery else None,
         "reuse": bool(delivery["reuse"]) if delivery else True,
+        "drop_pin": json.loads(delivery["pin"]) if delivery and delivery["pin"] else None,
         "trace": json.loads(row["trace"]),
         "landmarks": landmarks,
         "cues": cues,

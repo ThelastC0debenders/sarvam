@@ -27,6 +27,8 @@ class SessionStatus(StrEnum):
     READY_FOR_RIDER = "READY_FOR_RIDER"
     NAVIGATING = "NAVIGATING"
     COMPLETED = "COMPLETED"
+    # The delivery failed or was cancelled.
+    CLOSED = "CLOSED"
 
 
 class PipelineStage(StrEnum):

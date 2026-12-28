@@ -1,39 +1,137 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { WaveArt } from './Guidance'
 import {
   ArrowLeft,
   ArrowRight,
   AudioLines,
   CheckCircle,
+  LocateFixed,
   MapPin,
   Minus,
   Plus,
   ShoppingBag,
   Star,
+  Volume2,
 } from 'lucide-react'
 import VoiceRecorder from '../components/VoiceRecorder'
 import { useSessionSocket } from '../hooks/useSessionSocket'
-import { confirmRoute, simulateCall } from '../api/client'
+import { clipUrl, confirmRoute, simulateCall } from '../api/client'
+import { cancelSpeech, speak } from '../utils/speech'
 import { measureSnr } from '../utils/audioQuality'
-import { isDraft, isPipelineRunning, LANGUAGES, STATUS_LABELS } from '../utils/languages'
+import { isDraft, isPipelineRunning, LANGUAGES } from '../utils/languages'
 import RouteMap from './Map'
-import { code, demo, distance, driver, Language, stages, Timeline, useLocation } from './shared'
+import {
+  asking,
+  code,
+  demo,
+  distance,
+  driver,
+  finished,
+  Language,
+  reasons,
+  stages,
+  Timeline,
+  useLocation,
+} from './shared'
 
-function Directions({ order, run, mode }) {
+const SAMPLES = {
+  'ta-IN':
+    'Anna, bus stop la irundhu straight ah vaanga. Green medical shop thaandi second left edunga. Right side la blue gate irukkum.',
+  'en-IN':
+    'Turn left at the red gate. Go straight past the temple. Stop opposite the medical shop under the street light.',
+}
+// The mock extractor only matches keywords, so it cannot check a numbered turn.
+const MOCK_TAMIL =
+  'Red gate pakkathula left edunga. Temple thaandi nera ponga. Medical shop ethirla street light keezha nillunga.'
+
+/** The incoming question: read aloud once, and again on request. */
+function VoiceRequest({ order, session, quiet }) {
+  const event = session.events.findLast((e) => e.event_type === 'DIRECTIONS_REQUESTED')
+  const { prompt, audio_url: audioUrl } = event?.detail || {}
+  const [speaking, setSpeaking] = useState(false)
+  const played = useRef(false)
+  const play = useCallback(() => {
+    speak({
+      audioUrl: clipUrl(audioUrl),
+      text: prompt,
+      englishText: 'Your rider is close. Please say how to reach your door.',
+      language: session.customer_language,
+      onStart: () => setSpeaking(true),
+      onEnd: () => setSpeaking(false),
+      onNotice: () => {},
+    })
+  }, [audioUrl, prompt, session.customer_language])
+  useEffect(() => {
+    if (!prompt || played.current || quiet) return
+    played.current = true
+    navigator.vibrate?.([300, 150, 300])
+    play()
+  }, [prompt, play, quiet])
+  useEffect(() => {
+    if (quiet) {
+      cancelSpeech()
+      setSpeaking(false)
+    }
+  }, [quiet])
+  useEffect(
+    () => () => {
+      cancelSpeech()
+      played.current = false
+    },
+    [],
+  )
+  return (
+    <div className={'voiceRequest' + (speaking ? ' speaking' : '')} role="alert">
+      <i>
+        <AudioLines size={24} />
+      </i>
+      <div>
+        <h2>{session.rider_name} is almost there</h2>
+        <p>
+          {session.help_requested
+            ? 'Your rider cannot find a landmark. Please describe the way again.'
+            : 'Tell GaliGuide how to reach your door. Speak the way you normally would.'}
+        </p>
+        {prompt && !session.help_requested && (
+          <>
+            <p lang={session.customer_language}>{prompt}</p>
+            <button className="link" type="button" disabled={quiet} onClick={play}>
+              <Volume2 size={16} /> Hear it again
+            </button>
+          </>
+        )}
+      </div>
+      <span className="visuallyHidden">Order {code(order.id)}</span>
+    </div>
+  )
+}
+
+function Directions({ order, run, mode, radius }) {
   const { session: s, applySession } = useSessionSocket(order.session)
   const [text, write] = useState('')
   const [file, setFile] = useState(null)
   const [working, setWorking] = useState(false)
   const [recording, setRecording] = useState(false)
-  if (!s) return <p>Connecting to voice session…</p>
+  const [early, setEarly] = useState(false)
+  if (!s) return <p>Connecting…</p>
   const draft = isDraft(s.status)
   const review = s.status === 'AWAITING_CONFIRMATION'
   const ready = s.cues.length === 3 && !s.help_requested
   const waiting = working || isPipelineRunning(s.status)
   const sample =
-    s.customer_language === 'ta-IN'
-      ? 'Red gate pakkathula left edunga. Temple thaandi nera ponga. Medical shop ethirla street light keezha nillunga.'
-      : 'Turn left at the red gate. Go straight past the temple. Stop opposite the medical shop under the street light.'
+    mode?.mock && s.customer_language === 'ta-IN' ? MOCK_TAMIL : SAMPLES[s.customer_language]
+  if (s.status === 'CREATED' && !order.last_mile && !early)
+    return (
+      <section className="panel blockPart stack">
+        <h2>
+          <AudioLines size={21} /> Directions to your door
+        </h2>
+        <p>We’ll ask when your rider is about {radius} m away. You can also tell them now.</p>
+        <button className="outlineBtn" onClick={() => setEarly(true)}>
+          Give directions now
+        </button>
+      </section>
+    )
   async function send(confirm) {
     setWorking(true)
     const res = await run(async () =>
@@ -55,9 +153,12 @@ function Directions({ order, run, mode }) {
   }
   return (
     <section className="panel blockPart stack">
+      {!waiting && !draft && asking({ ...order, voice: s.status, help: s.help_requested }) && (
+        <VoiceRequest order={order} session={s} quiet={recording || !!file} />
+      )}
       <div className="between">
         <h2>
-          <AudioLines size={21} /> Gate directions
+          <AudioLines size={21} /> Directions to your door
         </h2>
         <small>
           {LANGUAGES[s.customer_language]} → {LANGUAGES[s.rider_language]}
@@ -66,10 +167,16 @@ function Directions({ order, run, mode }) {
       {ready ? (
         <div className="success">
           <CheckCircle size={19} />
-          {s.cache_hit ? 'Saved route ready' : 'Three cues ready'} for {s.rider_name}
+          {s.cache_hit
+            ? 'We used your saved directions. Nothing for you to do.'
+            : s.rider_name + ' has your directions.'}
         </div>
       ) : waiting ? (
-        <p aria-live="polite">{STATUS_LABELS[s.status]}…</p>
+        <p aria-live="polite">
+          {s.status === 'TRANSLATING_CUES'
+            ? 'Preparing your directions for ' + s.rider_name + '…'
+            : 'Listening to your directions…'}
+        </p>
       ) : (
         <>
           <p>
@@ -81,13 +188,14 @@ function Directions({ order, run, mode }) {
           </p>
           {review && (
             <>
+              <p>Is this right?</p>
               <strong>{s.trace.LANDMARK_EXTRACTION?.output?.readback || s.transcript}</strong>
               <button
                 className="primary"
                 disabled={recording || !!file || !!text.trim()}
                 onClick={() => send(true)}
               >
-                Confirm route & prepare audio
+                Yes, that’s right
               </button>
             </>
           )}
@@ -112,9 +220,9 @@ function Directions({ order, run, mode }) {
                 value={text}
                 onChange={(e) => write(e.target.value)}
               />
-              {!draft && ['ta-IN', 'en-IN'].includes(s.customer_language) && (
+              {!draft && sample && (
                 <button className="link" disabled={recording} onClick={() => write(sample)}>
-                  Use sample directions
+                  Use a sample
                 </button>
               )}
             </>
@@ -142,7 +250,9 @@ function Tracking({ order: o, back, ...app }) {
   const { data, pending, act } = app
   const r = driver(data, o)
   const p = useLocation(o, data.skew)
+  const over = finished(o)
   const done = o.state === 'delivered'
+  const early = ['placed', 'assigned', 'accepted'].includes(o.state)
   return (
     <main className="phone page stack tracking">
       <div className="between">
@@ -158,33 +268,40 @@ function Tracking({ order: o, back, ...app }) {
             <p>
               {data.shops[o.restaurant].name} · ₹{o.total} · Demo order
             </p>
+            {!done && over && (
+              <p className="warning">
+                {o.reason ? reasons[o.reason] : 'You cancelled this order'}. No payment was taken.
+              </p>
+            )}
           </div>
-          {!done && <RouteMap data={data} order={o} position={p} />}
+          {!over && <RouteMap data={data} order={o} position={p} />}
           <div className="blockPart stack">
             <h4>
               <MapPin size={17} />
               {o.address}
             </h4>
             <p>
-              {r ? r.name + ' · ' + LANGUAGES[r.language] : 'Looking for a rider'}
+              {r ? r.name + ' · ' + LANGUAGES[r.language] : over ? '' : 'Looking for a rider'}
+              {o.state === 'accepted' ? ' · Going to the restaurant' : ''}
               {o.state === 'enroute'
                 ? ' · ' +
                   distance(p.remaining) +
-                  ' left · ' +
+                  ' left, ' +
                   (o.gps
                     ? p.stale
-                      ? 'Last GPS fix'
-                      : 'GPS'
+                      ? 'last GPS fix'
+                      : 'by GPS'
                     : o.source === 'OSRM'
-                      ? 'Simulated'
-                      : 'Direct estimate')
+                      ? 'by road, simulated'
+                      : 'direct estimate')
                 : ''}
             </p>
-            {!o.session && <p>You can share gate directions when a rider accepts.</p>}
           </div>
         </section>
         <div className="stack">
-          {o.session && !done && <Directions key={o.session} order={o} {...app} />}
+          {o.session && !over && (
+            <Directions key={o.session} order={o} radius={data.limits.radius} {...app} />
+          )}
           {done && (
             <section className="panel blockPart stack">
               <h2>{o.rating ? 'Thanks for your feedback' : 'How was your delivery?'}</h2>
@@ -207,8 +324,19 @@ function Tracking({ order: o, back, ...app }) {
             <Timeline order={o} />
           </section>
           <button className="dark" onClick={back}>
-            {done ? 'Order again' : 'Browse restaurants'}
+            {over ? 'Order again' : 'Browse restaurants'}
           </button>
+          {early && (
+            <button
+              className="outlineBtn danger"
+              disabled={pending}
+              onClick={() => {
+                if (window.confirm('Cancel ' + code(o.id) + '?')) act(o, 'cancel')
+              }}
+            >
+              Cancel order
+            </button>
+          )}
         </div>
       </div>
     </main>
@@ -216,7 +344,7 @@ function Tracking({ order: o, back, ...app }) {
 }
 
 export default function Customer(app) {
-  const { data, post, pending } = app
+  const { data, post, pending, setError } = app
   const [historyIds, setHistory] = useState(() => JSON.parse(sessionStorage.getItem('ggOrders') || '[]'))
   const [orderId, track] = useState(() =>
     Number(new URLSearchParams(location.search).get('order') || sessionStorage.getItem('ggTracking')),
@@ -227,6 +355,8 @@ export default function Customer(app) {
   const [checkout, setCheckout] = useState(false)
   const [info, setInfo] = useState({ ...demo, reuse: false })
   const [pin, setPin] = useState(data.pin)
+  const [locating, setLocating] = useState(false)
+  const attempt = useRef(null)
   const shop = data.shops[key]
   const count = Object.values(cart).reduce((a, b) => a + b, 0)
   const total = Object.entries(cart).reduce((sum, [dish, n]) => sum + shop.menu[dish] * n, 0)
@@ -243,10 +373,36 @@ export default function Customer(app) {
     window.history.replaceState(null, '', id ? '/customer?order=' + id : '/customer')
     window.scrollTo(0, 0)
   }
+  function locateMe() {
+    if (!navigator.geolocation || !window.isSecureContext) {
+      setError('Location needs HTTPS or localhost. Tap the map to set the pin instead.')
+      return
+    }
+    setLocating(true)
+    navigator.geolocation.getCurrentPosition(
+      ({ coords: { latitude, longitude } }) => {
+        setLocating(false)
+        if (latitude < 12.9 || latitude > 13.2 || longitude < 80.1 || longitude > 80.32)
+          setError('You are outside the Chennai delivery area. Tap the map to set the pin instead.')
+        else setPin([latitude, longitude])
+      },
+      () => {
+        setLocating(false)
+        setError('Could not find your location. Tap the map to set the pin instead.')
+      },
+      { enableHighAccuracy: true, timeout: 12000 },
+    )
+  }
   async function place(e) {
     e.preventDefault()
-    const result = await post('orders', { ...info, pin, items: cart, restaurant: key })
+    // The same checkout keeps its key, so pressing the button again after a lost reply is safe.
+    const details = { ...info, pin, items: cart, restaurant: key }
+    const contents = JSON.stringify(details)
+    if (attempt.current?.contents !== contents)
+      attempt.current = { contents, key: Date.now() + '-' + Math.random().toString(36).slice(2) }
+    const result = await post('orders', { ...details, key: attempt.current.key })
     if (result) {
+      attempt.current = null
       const ids = [result.id, ...historyIds].slice(0, 10)
       setHistory(ids)
       sessionStorage.setItem('ggOrders', JSON.stringify(ids))
@@ -256,10 +412,24 @@ export default function Customer(app) {
       open(result.id)
     }
   }
-  if (order) return <Tracking {...app} order={order} back={() => open(null)} />
+  const needsReply = recent.find((o) => o.id !== orderId && asking(o))
+  const alert = needsReply && (
+    <button className="replyNow" onClick={() => open(needsReply.id)}>
+      <AudioLines size={19} /> Your rider needs directions for {code(needsReply.id)}
+      <ArrowRight size={17} />
+    </button>
+  )
+  if (order)
+    return (
+      <>
+        {alert}
+        <Tracking key={order.id} {...app} order={order} back={() => open(null)} />
+      </>
+    )
   if (!shop)
     return (
       <main className="market page stack">
+        {alert}
         <div className="marketHead">
           <WaveArt />
           <div className="row">
@@ -267,7 +437,7 @@ export default function Customer(app) {
             Mylapore, Chennai
           </div>
           <h1>Order from your neighbourhood</h1>
-          <p>Share gate directions by voice once a rider accepts.</p>
+          <p>Tell your rider the way in your own language.</p>
         </div>
         <div className="between">
           <h2>Nearby restaurants</h2>
@@ -280,7 +450,7 @@ export default function Customer(app) {
           )}
         </div>
         {recent
-          .filter((o) => showHistory || o.state !== 'delivered')
+          .filter((o) => showHistory || !finished(o))
           .map((o) => (
             <button key={o.id} className="panel blockPart between" onClick={() => open(o.id)}>
               <b>
@@ -322,6 +492,7 @@ export default function Customer(app) {
     )
   return (
     <main className={'phone page stack ' + (checkout ? 'checkout' : 'menuPage')}>
+      {alert}
       <button
         className="link"
         onClick={() => {
@@ -418,10 +589,13 @@ export default function Customer(app) {
                 Reset pin
               </button>
             </div>
+            <button type="button" className="outlineBtn" disabled={locating} onClick={locateMe}>
+              <LocateFixed size={16} /> {locating ? 'Finding you…' : 'Use my current location'}
+            </button>
             <RouteMap data={data} pin={pin} onPin={setPin} />
             <small>
-              {pin.map((x) => x.toFixed(5)).join(', ')} · Custom pins use public OSRM routing. Use
-              fictional details.
+              Moving the pin sends its position to a public routing service. Use fictional details
+              for the name and address.
             </small>
             <label>
               Directions language
@@ -433,12 +607,15 @@ export default function Customer(app) {
                 checked={info.reuse}
                 onChange={(e) => setInfo({ ...info, reuse: e.target.checked })}
               />
-              Save and reuse confirmed directions for this address
+              Save my directions, so riders need not ask next time
             </label>
             <button className="primary" disabled={pending}>
               Place demo order · ₹{total + data.fee}
             </button>
-            <small>No payment or phone call. Orders are visible across this sandbox.</small>
+            <small>
+              No payment or phone call. Everyone using this demo can see its orders.
+              {app.mode && !app.mode.mock && ' Your name and directions go to Sarvam to make the voice messages.'}
+            </small>
           </div>
         </form>
       )}

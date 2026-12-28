@@ -53,11 +53,11 @@ function Message({ title, detail, action, onAction }) {
   )
 }
 
-export default function RiderEarbudMode({ mode, session, run, applySession, goTo }) {
+export default function RiderEarbudMode({ mode, session, run, applySession, goTo, handsFree = false }) {
   const [speaking, setSpeaking] = useState(false)
   const [notice, setNotice] = useState(null)
   const [pending, setPending] = useState(null)
-  const [voiceOn, setVoiceOn] = useState(false)
+  const [voiceOn, setVoiceOn] = useState(handsFree)
   const [micError, setMicError] = useState(false)
   const busy = useRef(false)
   const recognising = useRef(false)
@@ -181,6 +181,9 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
         onAction={() => goTo('dispatch')}
       />
     )
+  }
+  if (session.status === 'CLOSED') {
+    return <Message title="Delivery closed" detail={`${session.order_id} was not delivered.`} />
   }
   if (isPipelineRunning(session.status)) {
     return <Message title="Getting directions" detail="Processing directions." />

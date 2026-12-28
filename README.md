@@ -6,22 +6,60 @@ GaliGuide turns local delivery directions into three short cues in the rider's l
 
 *The screenshots show a simulated Chennai delivery with mock voice enabled.*
 
-## Run the Chennai delivery demo
+## Run the delivery demo
 
-Start both servers using the setup below. The **Sample route** on the idle dashboard is interactive. Press play to move the rider, swap English and Tamil, or listen to individual cues with device speech. This preview creates no orders or sessions and uses no Sarvam credits. Open **Demo guide** for the connected flow.
+GaliGuide has three separate apps on one backend: a dispatch dashboard for the laptop, and a customer app and a rider app for two phones. Start both servers using the setup below. For the Tamil example here, turn on Sarvam first, because mock mode cannot check a numbered turn such as "second left".
 
-Open these views in separate tabs. The dashboard is also available at the root URL.
+| App | Address | Who uses it |
+| --- | --- | --- |
+| Operations | [/operations](http://localhost:5173/operations) | Dispatch, on the laptop |
+| Customer | [/customer](http://localhost:5173/customer) | Phone 1 |
+| Rider | [/rider?id=r2](http://localhost:5173/rider?id=r2) | Phone 2. `r2` is Meera S, who hears English |
 
-1. [Customer](http://localhost:5173/customer) — choose Mylai Tiffin Club, add a dosa, check out with the fictional default address and English directions, then place the demo order.
-2. [Operations](http://localhost:5173/operations) — select the order and assign Arun Kumar, who speaks Tamil. Alternatively, an available rider can accept an unassigned order directly.
-3. [Rider](http://localhost:5173/rider?id=r1) — accept the order and confirm pickup. Switch profiles or set the preferred language before taking a job.
-4. Return to Customer. Select **Use sample directions** and **Send directions**. In live mode, review the readback and confirm. For the reverse test, choose Tamil at checkout and assign Meera S.
-5. In Operations, play the simulated journey or jump to **500 m** and **200 m**. The rider starts earbud guidance manually. Try repeat and help. Mark delivered and rate from Customer.
-6. [Voice studio](http://localhost:5173/studio) retains the standalone scenarios, traces, upload controls, and metrics. The **Trace** link on an accepted order opens its session.
+1. **Customer** — choose Mylai Tiffin Club, add a ₹180 masala dosa and check out. Keep the default pin and Tamil. Tick **Save my directions**.
+2. **Rider** — accept, choose **Ride to the restaurant**, then **Confirm pickup** and **Ride to the customer**. Turn on **Voice commands** now if you want to say "next".
+3. At 200 m GaliGuide starts by itself. The simulated rider waits, and the customer's phone asks for directions in Tamil.
+4. **Customer** — record, type or choose **Use a sample**, then send and confirm.
+   > Anna, bus stop la irundhu straight ah vaanga. Green medical shop thaandi second left edunga. Right side la blue gate irukkum.
+5. **Rider** — the steps play in English. Say or tap **Next**, then mark delivered. The dashboard updates at once.
+6. Order again to the same address. The saved directions are used and the customer is not asked.
 
-The menus, ratings, orders and partners are fictional. Delivery sessions use a blocked sample phone number. There is no payment, real dispatch or automatic call. This is a local, single-server sandbox with shared state and no account isolation. Use fictional addresses. Opt-in GPS shares the latest position with all connected views. Stop sharing or reset to remove the stored fix. Route reuse is off by default at checkout. Selecting it allows confirmed directions to be saved and reused for matching addresses.
+### How the last mile starts
 
-The four preset routes use [OSRM](https://project-osrm.org/) road geometry with [OpenStreetMap data](https://www.openstreetmap.org/copyright). New drop pins send coordinates to the public OSRM service and fall back to a labelled straight line on failure. Map tiles require internet access. Distances along the route are simulated at 8 m/s before speed adjustment. GPS distances are straight-line estimates. The 500 m and 200 m controls move the simulation and do not verify turns. Menu photographs come from Unsplash [dosa](https://images.unsplash.com/photo-1668236543090-82eba5ee5976), [curry](https://images.unsplash.com/photo-1585937421612-70a008356fbe), [pizza](https://images.unsplash.com/photo-1513104890138-7c749659a591) and [burger](https://images.unsplash.com/photo-1568901346375-23c9450c58cd).
+The server checks every rider once a second and after every update, so guidance starts once even if no dashboard is open. It starts when the rider is within `ACTIVATION_RADIUS_M` (200 by default) of the pin in a straight line, or has that much road left.
+
+1. If directions were given early, they are used.
+2. If not, saved directions for the same address, pin (within about 110 m) and time of day are used.
+3. If there are none, the customer app asks for them. No phone is dialled.
+
+| Rider mode | Behaviour |
+| --- | --- |
+| Simulation | Moves a virtual rider along the road route, labelled as simulated |
+| Live GPS | Uses the phone's position. A fix older than 20 seconds, or vaguer than the radius, never starts guidance |
+
+GPS starts the experience, but the rider still moves between steps by voice or button, because landmarks have no verified coordinates. A rider without GPS can choose **Start voice guidance now**.
+
+### When things go wrong
+
+| Situation | What happens |
+| --- | --- |
+| Rider declines, or cannot take an accepted order | The order returns to the queue for another rider |
+| Customer cancels | Allowed until pickup |
+| Delivery fails | Rider or dispatch records a reason. "Could not find the address" also deletes the saved directions |
+| Customer does not answer in 60 seconds | Dispatch sees it under **Need assistance** |
+| Nobody accepts in 2 minutes, GPS is lost, or the order passes `DELIVERY_PROMISE_MINUTES` | Dispatch sees it under **Need assistance** |
+| Rider is lost | Guidance pauses, the saved directions are deleted and the customer is asked again |
+| Rider marks delivered outside the radius | The app asks for confirmation first |
+| Checkout is sent twice | One order is placed |
+| Backend restarts | Apps reconnect, and an unanswered request stays on the customer’s screen |
+
+### Use two real phones
+
+Phones allow the microphone and GPS only over HTTPS. Run `make backend` and `make phones`, connect the phones to the same Wi-Fi or hotspot, and open the network address Vite prints with `/customer` or `/rider?id=r2`. Accept the browser's certificate warning, which appears because the certificate is made on your laptop. **There are no logins, so use a private network only.**
+
+The menus, ratings, orders and riders are fictional. There is no payment, real dispatch or automatic call. This is a local sandbox with shared state and no account isolation, so use fictional addresses. Live GPS shares the latest position with all connected views until the rider switches it off or the order closes. With Sarvam on, the customer's name and directions are sent to Sarvam.
+
+The preset routes use [OSRM](https://project-osrm.org/) road geometry with [OpenStreetMap data](https://www.openstreetmap.org/copyright), saved in the repo. New drop pins send coordinates to the public OSRM service and fall back to a labelled straight line on failure. Map tiles need internet access. The simulated rider moves at 8 m/s before speed adjustment. Menu photographs come from Unsplash [dosa](https://images.unsplash.com/photo-1668236543090-82eba5ee5976), [curry](https://images.unsplash.com/photo-1585937421612-70a008356fbe), [pizza](https://images.unsplash.com/photo-1513104890138-7c749659a591) and [burger](https://images.unsplash.com/photo-1568901346375-23c9450c58cd).
 
 ## Try a standalone delivery in Voice studio
 
@@ -29,7 +67,7 @@ The four preset routes use [OSRM](https://project-osrm.org/) road geometry with 
 2. In **Mock demo**, click **Process directions** to try the sample with browser speech. Mock recordings return preset text. To use your own speech, enable Sarvam below.
 3. In **Sarvam API** mode, select **Record directions**, speak for up to 29 seconds, stop, review your recording and select **Process directions**. Microphone access requires localhost, loopback or HTTPS. You can also type or upload WAV, MP3, WebM, MP4, M4A or OGG (under 30 seconds, 10 MB maximum).
 4. Answer the follow-up if the directions were vague. GaliGuide asks one question at most, then hands over to dispatch. Submit any corrections. Check the customer-language summary and the English steps, including the exact turn and entrance. Select **Confirm route and prepare audio**. The mock demo skips confirmation.
-5. Open Rider earbud, press **Start** and use **Next cue** and **Repeat**. Verify the output with a native speaker in a stationary test. Automatic location triggers are future work.
+5. Open Rider earbud, press **Start** and use **Next cue** and **Repeat**. Verify the output with a native speaker in a stationary test. In Voice studio the rider starts guidance by hand.
 
 Example for the live pipeline
 
@@ -128,7 +166,7 @@ From `backend/`, run `.venv/bin/python -m unittest discover -s tests -v`. The te
 | --- | --- | --- |
 | GET | `/api/v1/dispatch` | Restaurants, drivers, current orders and clock |
 | POST | `/api/v1/orders` | Validate the cart and place a fictional order |
-| POST | `/api/v1/orders/{id}` | Assign, accept, pick up, track, simulate, deliver or rate |
+| POST | `/api/v1/orders/{id}` | Assign, accept, release, pick up, track, simulate, activate, deliver, fail, cancel or rate |
 | POST | `/api/v1/riders/{id}` | Update availability and language |
 | WS | `/ws/deliveries` | Notify all views to refresh their snapshot |
 | POST | `/api/sessions` | Create a session |

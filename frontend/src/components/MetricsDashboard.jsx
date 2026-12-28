@@ -17,6 +17,7 @@ const STATUS_STYLES = {
   CREATED: 'border border-neutral-300 text-neutral-600',
   READY_FOR_RIDER: 'border border-black',
   COMPLETED: 'border border-black bg-black text-white',
+  CLOSED: 'border border-neutral-300 bg-white text-neutral-600',
 }
 const ACTIVE_STATUS_STYLE = 'border border-black bg-neutral-200'
 

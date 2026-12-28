@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect } from 'react'
+import { useMemo, useRef, useState, useEffect } from 'react'
 import {
   ArrowUpRight,
   ChevronRight,
@@ -17,22 +17,35 @@ import {
   Store,
   X,
   Users,
+  ChartNoAxesColumn,
+  CircleCheck,
+  TriangleAlert,
   ShoppingBag,
 } from 'lucide-react'
 import { LANGUAGES } from '../utils/languages'
 import RouteMap from './Map'
 import Guidance from './Guidance'
+import Performance from './Performance'
 import {
   busy,
+  clock,
   code,
   demo,
   distance,
   driver,
+  finished,
+  guided,
+  issues,
+  late,
   locate,
+  moving,
+  reasons,
+  stages,
   Status,
   time,
   Timeline,
   useLocation,
+  useTick,
 } from './shared'
 
 function Guide() {
@@ -65,24 +78,24 @@ function Guide() {
             [
               ShoppingBag,
               'Order a meal',
-              'Choose a restaurant, keep the default pin and select English at checkout.',
+              'Add a masala dosa, keep the default pin and Tamil, and tick “Save my directions”.',
               '/customer',
             ],
             [
               Motorbike,
               'Accept and pick up',
-              'Assign Arun here or let him accept the open order. Confirm pickup in Rider.',
-              '/rider?id=r1',
+              'Accept as Meera S, who hears English. Ride to the restaurant and confirm pickup.',
+              '/rider?id=r2',
             ],
             [
               Headphones,
-              'Send directions',
-              'In Customer, use the sample or record a message. Review the route if prompted.',
+              'Let the last 200 m start itself',
+              'Start the ride. At 200 m the customer’s phone asks for directions. Record or use the sample, then confirm.',
             ],
             [
               Route,
-              'Follow the rider',
-              'Play the route here. Open earbud mode in Rider and start the Tamil cues. Repeat, ask for help and mark delivered.',
+              'Deliver, then order again',
+              'Rider hears each step and says “next”. Mark delivered. A second order to the same address reuses the directions without asking.',
             ],
           ].map(([Icon, title, body, href]) => (
             <div key={title} className="stop">
@@ -138,10 +151,10 @@ function Simulator({ order: o, position: p, act, pending }) {
       <div className="between">
         <h3>
           <Radio size={17} />
-          {o.gps ? 'Device GPS' : 'Route simulator'}
+          {o.gps ? 'Live GPS' : 'Simulated rider'}
         </h3>
         <small>
-          {p.stale ? 'Stale GPS' : p.remaining === 0 ? 'Arrived' : distance(p.remaining) + ' left'} ·{' '}
+          {p.stale ? 'Stale GPS' : p.remaining === 0 ? 'Arrived' : distance(p.remaining) + (o.gps ? ' left' : ' left by road')} ·{' '}
           {Math.ceil(p.remaining / 480)} min est.
         </small>
       </div>
@@ -178,7 +191,7 @@ function Simulator({ order: o, position: p, act, pending }) {
             </option>
           ))}
         </select>
-        {[500, 200, 0].map((n) => (
+        {(o.state === 'accepted' ? [0] : [500, 200, 0]).map((n) => (
           <button
             className="outlineBtn"
             disabled={pending || n > o.length}
@@ -198,7 +211,57 @@ function Simulator({ order: o, position: p, act, pending }) {
         </button>
       </div>
       {o.gps && <small>Direct GPS distance. Simulation controls stop sharing.</small>}
+      {o.held && <small>The simulated rider is waiting for voice directions. Press play to move on.</small>}
     </div>
+  )
+}
+
+/** For the times a delivery cannot go to plan. The server decides what each state allows. */
+function Intervene({ order: o, act, pending }) {
+  const [reason, choose] = useState('')
+  const collected = o.state === 'enroute'
+  function confirm(question, action, fields) {
+    if (window.confirm(question)) act(o, action, fields)
+  }
+  return (
+    <details className="intervene">
+      <summary>Change or stop this order</summary>
+      <div className="row">
+        {['assigned', 'accepted'].includes(o.state) && (
+          <button className="outlineBtn" disabled={pending} onClick={() => act(o, 'release')}>
+            Unassign rider
+          </button>
+        )}
+        {!collected && (
+          <button
+            className="outlineBtn danger"
+            disabled={pending}
+            onClick={() => confirm('Cancel ' + code(o.id) + '?', 'cancel')}
+          >
+            Cancel order
+          </button>
+        )}
+        {collected && (
+          <>
+            <select aria-label="Failure reason" value={reason} onChange={(e) => choose(e.target.value)}>
+              <option value="">Choose a reason</option>
+              {Object.entries(reasons).map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <button
+              className="outlineBtn danger"
+              disabled={pending || !reason}
+              onClick={() => confirm('End ' + code(o.id) + ' as not delivered?', 'fail', { reason })}
+            >
+              Mark failed
+            </button>
+          </>
+        )}
+      </div>
+    </details>
   )
 }
 
@@ -212,8 +275,17 @@ function OrderInfo({ order: o, data, act, pending }) {
     <div className="blockPart stack orderInfo">
       <div className="between">
         <h2>{code(o.id)}</h2>
-        <Status order={o} />
+        <Status order={o} data={data} />
       </div>
+      {issues(o, data).length > 0 && (
+        <ul className="issues">
+          {issues(o, data).map((issue) => (
+            <li key={issue}>
+              <TriangleAlert size={15} /> {issue}
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="stop">
         <Store />
         <div>
@@ -242,6 +314,7 @@ function OrderInfo({ order: o, data, act, pending }) {
         )}
       </div>
       {!r &&
+        !finished(o) &&
         (selected ? (
           <div className="row">
             <select
@@ -277,18 +350,20 @@ function OrderInfo({ order: o, data, act, pending }) {
             </p>
           ))}
           <small>Includes ₹{data.fee} delivery</small>
-          <Timeline order={o} />
+          {o.releases > 0 && <p>Returned to the queue {o.releases}×</p>}
           {o.rating && <b>Rated {o.rating}/5</b>}
         </details>
         <a className="link" href={'/customer?order=' + o.id}>
           Customer view <ArrowUpRight size={15} />
         </a>
       </div>
+      <Timeline order={o} />
+      {!finished(o) && <Intervene {...{ order: o, act, pending }} />}
     </div>
   )
 }
 
-function Workspace({ order, data, act, pending }) {
+function Workspace({ order, data, act, pending, focus }) {
   const [preview, setPreview] = useState(() => ({
     ...data.preview,
     state: 'enroute',
@@ -315,14 +390,26 @@ function Workspace({ order, data, act, pending }) {
       speed: fields?.speed || route.speed,
     })
   }
-  const riding = o.state === 'enroute'
+  const riding = moving(o)
+  const now = Math.floor(clock(data))
+  const fleet = useMemo(
+    () =>
+      data.orders
+        .filter((x) => moving(x) && x.id !== o.id)
+        .map((x) => ({
+          id: x.id,
+          point: locate(x, now).point,
+          label: code(x.id) + ' · ' + driver(data, x)?.name,
+        })),
+    [data, o.id, now],
+  )
   return (
     <div className="dashboard">
       <section className="panel mapPanel">
-        <RouteMap data={data} order={o} position={position} overview />
+        <RouteMap data={data} order={o} position={position} overview fleet={fleet} onSelect={focus} />
         {riding ? (
           <Simulator
-            key={o.id || 'sample'}
+            key={(o.id || 'sample') + o.state}
             order={o}
             position={position}
             act={order ? act : simulate}
@@ -332,7 +419,7 @@ function Workspace({ order, data, act, pending }) {
           <div className="between blockPart">
             <h3>
               <Route size={18} />
-              {o.state === 'delivered' ? 'Delivery complete' : 'Route to customer'}
+              {finished(o) ? stages[o.state] : 'Route to customer'}
             </h3>
             <small>
               {distance(o.length)} · {o.source}
@@ -348,7 +435,7 @@ function Workspace({ order, data, act, pending }) {
             <OrderInfo {...{ order, data, act, pending }} />
             <div className="pendingVoice row">
               <Headphones size={21} />
-              <p>Gate directions open when the rider accepts.</p>
+              <p>{finished(order) ? 'Closed before a rider accepted.' : 'Voice directions open when a rider accepts.'}</p>
             </div>
           </>
         )}
@@ -395,24 +482,42 @@ export default function Operations(app) {
   const [selected, select] = useState(null)
   const [filter, change] = useState('Active')
   const [term, search] = useState('')
-  const [people, showPeople] = useState(false)
-  const active = orders.filter((o) => o.state !== 'delivered')
-  const help = active.filter((o) => o.help)
+  const [tab, show] = useState('orders')
+  const shown = useRef(null)
+  useTick(1000)
+  const active = orders.filter((o) => !finished(o))
+  const attention = active.filter((o) => issues(o, data).length)
+  const now = clock(data)
+  const groups = {
+    Active: active,
+    Attention: attention,
+    Delayed: active.filter((o) => late(o, now)),
+    Delivered: orders.filter((o) => o.state === 'delivered'),
+    'Not delivered': orders.filter((o) => ['failed', 'cancelled'].includes(o.state)),
+    All: orders,
+  }
   const available = riders.filter((r) => r.online && !busy(data, r))
-  const readyCount = active.filter((o) => ['READY_FOR_RIDER', 'NAVIGATING'].includes(o.voice)).length
-  const filtered = orders.filter(
-    (o) => filter === 'All' || (filter === 'Active' ? o.state !== 'delivered' : o.state === 'delivered'),
-  )
+  const readyCount = active.filter(guided).length
+  const filtered = groups[filter]
   const listed = filtered.filter((o) =>
     [code(o.id), o.customer, o.address, shops[o.restaurant].name, driver(data, o)?.name]
       .join(' ')
       .toLowerCase()
       .includes(term.toLowerCase()),
   )
-  const o = filtered.find((x) => x.id === selected) || filtered.find((x) => x.help) || filtered[0]
+  // Keep a chosen order open even when it changes group, such as at the moment of delivery.
+  const o =
+    orders.find((x) => x.id === selected) ||
+    filtered.find((x) => x.help) ||
+    filtered[0] ||
+    (filter === 'Active' && orders.find((x) => x.id === shown.current)) ||
+    undefined
+  useEffect(() => {
+    shown.current = o?.id
+  })
   function focus(id) {
     select(id)
-    showPeople(false)
+    show('orders')
     window.scrollTo({ top: 0, behavior: 'instant' })
   }
   async function add() {
@@ -444,49 +549,63 @@ export default function Operations(app) {
           </button>
         </div>
       </div>
-      {help.length > 0 && (
-        <button
-          className="warning"
-          onClick={() => {
-            change('Active')
-            search('')
-            focus(help[0].id)
-          }}
-        >
-          {help.length} rider help request{help.length > 1 ? 's' : ''} · Open order
-        </button>
-      )}
-      <Workspace key={o?.id || 'preview'} order={o} {...app} />
+      <div className="kpis">
+        {[
+          ['Active deliveries', active.length, 'Active', Motorbike],
+          ['Completed', groups.Delivered.length, 'Delivered', CircleCheck],
+          ['Need assistance', attention.length, 'Attention', TriangleAlert],
+        ].map(([label, count, group, Icon]) => (
+          <button
+            key={label}
+            className={'panel kpi' + (group === 'Attention' && count ? ' urgent' : '')}
+            onClick={() => {
+              change(group)
+              search('')
+              show('orders')
+              select(groups[group][0]?.id ?? null)
+            }}
+          >
+            <Icon size={20} />
+            <span>{label}</span>
+            <b>{count}</b>
+          </button>
+        ))}
+      </div>
+      <Workspace key={o?.id || 'preview'} order={o} focus={focus} {...app} />
       <section className="panel dispatchTable">
         <div className="between tableTop">
           <div className="row tableTabs">
-            <button aria-pressed={!people} onClick={() => showPeople(false)}>
+            <button aria-pressed={tab === 'orders'} onClick={() => show('orders')}>
               <Package size={17} />
               Orders <b>{orders.length}</b>
             </button>
-            <button aria-pressed={people} onClick={() => showPeople(true)}>
+            <button aria-pressed={tab === 'riders'} onClick={() => show('riders')}>
               <Users size={17} />
               Riders <b>{riders.length}</b>
             </button>
+            <button aria-pressed={tab === 'performance'} onClick={() => show('performance')}>
+              <ChartNoAxesColumn size={17} />
+              Performance
+            </button>
           </div>
           <div className="row summaryCounts">
-            <span>{active.length} active</span>
             <span>
               {available.length} {available.length === 1 ? 'rider' : 'riders'} available
             </span>
             <span>
               {readyCount} voice {readyCount === 1 ? 'route' : 'routes'} ready
             </span>
-            <span>{orders.length - active.length} delivered</span>
           </div>
         </div>
-        {people ? (
+        {tab === 'riders' ? (
           <RiderList data={data} />
+        ) : tab === 'performance' ? (
+          <Performance data={data} />
         ) : (
           <>
             <div className="between filters">
               <div className="segments">
-                {['Active', 'Delivered', 'All'].map((k) => (
+                {Object.entries(groups).map(([k, list]) => (
                   <button
                     onClick={() => {
                       change(k)
@@ -495,7 +614,7 @@ export default function Operations(app) {
                     key={k}
                     aria-pressed={k === filter}
                   >
-                    {k}
+                    {k} {k !== 'All' && list.length > 0 && <b>{list.length}</b>}
                   </button>
                 ))}
               </div>
@@ -534,7 +653,7 @@ export default function Operations(app) {
                       {driver(data, x)?.name || 'Unassigned'}
                     </span>
                     <b>₹{x.total}</b>
-                    <Status order={x} />
+                    <Status order={x} data={data} />
                     <ChevronRight size={16} />
                   </button>
                 ))}
@@ -548,9 +667,11 @@ export default function Operations(app) {
                   <h4>
                     {term
                       ? 'No matching orders'
-                      : filter === 'Delivered'
-                        ? 'No completed orders'
-                        : 'No active orders'}
+                      : filter === 'Active'
+                        ? 'No active orders'
+                        : filter === 'Attention'
+                          ? 'Nothing needs attention'
+                          : 'No orders here yet'}
                   </h4>
                   <p>
                     {term

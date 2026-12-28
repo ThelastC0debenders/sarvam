@@ -25,6 +25,10 @@ def cache_key(session: dict[str, Any]) -> tuple[str, str, str, str]:
     pin_code = session.get("pin_code") or (found[0] if found else "")
     provider = "mock" if settings.use_mock_sarvam else "sarvam"
     place = normalize(building if building and pin_code else address)
+    pin = session.get("drop_pin")
+    if pin:
+        # The same address text with the pin elsewhere is another place (about 110 m apart).
+        place += f" @{pin[0]:.3f},{pin[1]:.3f}"
     return place, pin_code, provider, session["light"]
 
 

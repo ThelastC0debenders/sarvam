@@ -18,6 +18,7 @@ export const STATUS_LABELS = {
   READY_FOR_RIDER: 'Ready for rider',
   NAVIGATING: 'Navigating',
   COMPLETED: 'Completed',
+  CLOSED: 'Closed',
 }
 
 export const isPipelineRunning = (status) =>

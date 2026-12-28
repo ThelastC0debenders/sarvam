@@ -225,3 +225,6 @@ __marimo__/
 # GaliGuide
 node_modules/
 *.db
+
+# Local certificate for "make phones"
+frontend/.cert/

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { createPortal } from 'react-dom'
+import { moving } from './shared'
 import { Motorbike, House, Store, LocateFixed, Maximize, Minimize, Route } from 'lucide-react'
 
 function marker(map, point, Icon, color, title, portals, label) {
@@ -21,7 +22,7 @@ function marker(map, point, Icon, color, title, portals, label) {
   )
 }
 
-export default function RouteMap({ data, order, position, pin, onPin, overview }) {
+export default function RouteMap({ data, order, position, pin, onPin, overview, fleet, onSelect }) {
   const [expanded, expand] = useState(false)
   useEffect(() => {
     if (!expanded) return
@@ -37,12 +38,15 @@ export default function RouteMap({ data, order, position, pin, onPin, overview }
   const bike = useRef(null)
   const drop = useRef(null)
   const fit = useRef(null)
+  const others = useRef(new Map())
   const [offline, setOffline] = useState(false)
   const [reload, setReload] = useState(0)
   const gps = !!order?.gps
   const near = position && position.remaining <= 500 && !position.stale
   const closeUp = useRef(false)
-  const riding = order?.state === 'enroute'
+  const riding = moving(order)
+  const toShop = order?.state === 'accepted'
+  const leg = riding ? order.state : 'idle'
   useEffect(() => {
     const m = L.map(box.current, {
       zoomControl: false,
@@ -69,8 +73,9 @@ export default function RouteMap({ data, order, position, pin, onPin, overview }
       .addTo(m)
     if (onPin) m.on('click', (e) => onPin([e.latlng.lat, e.latlng.lng]))
     const target = order?.pin || pin || data.pin
+    const goal = toShop ? data.shops[order.restaurant].point : target
     const points = order
-      ? [...order.path, target]
+      ? [...order.path, ...(toShop && order.drop ? order.drop.path : []), target]
       : pin
         ? [pin]
         : Object.values(data.shops)
@@ -78,6 +83,8 @@ export default function RouteMap({ data, order, position, pin, onPin, overview }
             .concat([target])
     if (!pin) {
       if (order) {
+        if (toShop && order.drop)
+          L.polyline(order.drop.path, { color: '#5d7570', weight: 4, dashArray: '3 8' }).addTo(m)
         L.polyline(order.path, { color: 'white', weight: 10 }).addTo(m)
         L.polyline(order.path, {
           color: '#00845f',
@@ -88,9 +95,9 @@ export default function RouteMap({ data, order, position, pin, onPin, overview }
         const shop = data.shops[order.restaurant]
         marker(m, shop.point, Store, 'shop', shop.name, portals, labels)
         if (riding) {
-          for (const radius of [500, 200])
+          if (!toShop)
             L.circle(target, {
-              radius,
+              radius: data.limits.radius,
               color: '#178369',
               weight: 1,
               dashArray: '5 5',
@@ -114,7 +121,7 @@ export default function RouteMap({ data, order, position, pin, onPin, overview }
     setIcons(portals)
     fit.current = (focus = false) => {
       if (focus && riding && closeUp.current) {
-        m.fitBounds([bike.current.getLatLng(), target], {
+        m.fitBounds([bike.current.getLatLng(), goal], {
           padding: [52, 52],
           maxZoom: 17,
           animate: false,
@@ -144,9 +151,34 @@ export default function RouteMap({ data, order, position, pin, onPin, overview }
       map.current = null
       bike.current = null
       drop.current = null
+      others.current.clear()
     }
     // Preserve manual pan/zoom while the rider moves or a refreshed snapshot arrives.
-  }, [order?.id, riding, reload])
+  }, [order?.id, leg, reload])
+  useEffect(() => {
+    // Other riders on the road. Selecting one opens its order.
+    const m = map.current
+    const seen = new Set()
+    for (const { id, point, label } of fleet || []) {
+      seen.add(id)
+      const existing = others.current.get(id)
+      if (existing) {
+        existing.setLatLng(point)
+        continue
+      }
+      const icon = L.divIcon({ className: 'gg-marker other', iconSize: [18, 18] })
+      const item = L.marker(point, { icon, title: label, alt: label }).addTo(m)
+      others.current.set(
+        id,
+        item.bindTooltip(label).on('click', () => onSelect?.(id)),
+      )
+    }
+    for (const [id, item] of others.current)
+      if (!seen.has(id)) {
+        item.remove()
+        others.current.delete(id)
+      }
+  }, [fleet, onSelect, order?.id, leg, reload])
   useEffect(() => {
     if (position) bike.current?.setLatLng(position.point)
   }, [position])
@@ -161,7 +193,7 @@ export default function RouteMap({ data, order, position, pin, onPin, overview }
     if (!riding) return
     closeUp.current = near
     fit.current(true)
-  }, [near, riding, order?.id, gps, reload])
+  }, [near, leg, order?.id, gps, reload])
   return (
     <div className={'mapbox' + (expanded ? ' expanded' : '')}>
       {overview && (

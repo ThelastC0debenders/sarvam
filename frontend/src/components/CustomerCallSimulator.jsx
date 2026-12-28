@@ -102,7 +102,7 @@ export default function CustomerCallSimulator({ mode, session, scenarios, run, a
   }
 
   const { CALLING: calling, STT: stt, LANDMARK_EXTRACTION: extraction } = session.trace
-  const completed = session.status === 'COMPLETED'
+  const completed = ['COMPLETED', 'CLOSED'].includes(session.status)
   const draft = isDraft(session.status)
   const review = session.status === 'AWAITING_CONFIRMATION'
   const locked = inCall || completed || (session.status === 'NAVIGATING' && !session.help_requested)

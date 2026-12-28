@@ -12,6 +12,8 @@ import {
   Square,
   Play,
   AudioLines,
+  CircleCheck,
+  CircleHelp,
 } from 'lucide-react'
 import { useSessionSocket } from '../hooks/useSessionSocket'
 import { LANGUAGES, STATUS_LABELS } from '../utils/languages'
@@ -24,6 +26,39 @@ const samples = [
   ['STOP', 'Stop opposite the medical shop', 'மருந்துக் கடை எதிரில் நிறுத்தவும்'],
 ]
 const icons = { LEFT: CornerUpLeft, RIGHT: CornerUpRight, STRAIGHT: ArrowUp, PASS: ArrowUp }
+/** Where the customer request stands, in dispatch's words. */
+function requestStatus(s) {
+  const asked = s.events.some((e) => e.event_type === 'DIRECTIONS_REQUESTED')
+  if (s.cache_hit) return 'Used saved directions. The customer was not asked.'
+  if (s.help_requested) return 'Rider is lost. Asking the customer again.'
+  switch (s.status) {
+    case 'CREATED':
+      return asked ? 'Voice request sent. Waiting for the customer.' : 'Not asked yet'
+    case 'CALLING_CUSTOMER':
+      return 'Listening to the customer'
+    case 'AWAITING_CONFIRMATION':
+      return 'Customer is checking the directions'
+    case 'READY_FOR_RIDER':
+    case 'NAVIGATING':
+    case 'COMPLETED':
+      return s.cues.length ? 'Customer gave directions' : 'Finished without directions'
+    default:
+      return STATUS_LABELS[s.status]
+  }
+}
+
+/** Whether the customer described this landmark, and whether the rider then got past it. */
+function landmarkCheck(s, i) {
+  const started = s.events.some((e) => e.event_type === 'NAVIGATION_STARTED')
+  if (s.help_requested && i === s.current_cue_index) return ['lost', 'Rider cannot find this']
+  if (started && (i < s.current_cue_index || s.status === 'COMPLETED' && i === s.current_cue_index))
+    return ['found', 'Rider passed this']
+  if (s.landmarks[i]?.is_placeholder) return ['', 'General advice, not a landmark']
+  if (s.cache_hit) return ['', 'From saved directions']
+  if (s.events.some((e) => e.event_type === 'ROUTE_CONFIRMED')) return ['', 'Customer confirmed']
+  return ['', 'Demo directions, not confirmed']
+}
+
 const wave = Array.from({ length: 25 }, (_, i) => {
   const t = i / 24
   return (
@@ -159,12 +194,13 @@ export default function Guidance({ id, orderId }) {
             </button>
           )}
         </div>
+        {id && s && <p className="requestStatus">{requestStatus(s)}</p>}
         {s?.help_requested && (
           <strong className="warning">Help requested at cue {s.current_cue_index + 1}</strong>
         )}
         {!cues.length &&
-          (s?.status === 'COMPLETED' ? (
-            <p>Delivered without voice guidance.</p>
+          (['COMPLETED', 'CLOSED'].includes(s?.status) ? (
+            <p>No voice directions were used.</p>
           ) : (
             <div className="waitingVoice">
               <Headphones size={26} />
@@ -179,7 +215,7 @@ export default function Guidance({ id, orderId }) {
                 <>
                   <p>
                     {s.follow_up_question ||
-                      'The three cues appear here when the customer finishes sharing directions.'}
+                      'Voice directions start by themselves near the customer. They appear here when ready.'}
                   </p>
                   <a className="link" href={'/customer?order=' + orderId}>
                     Open customer view <ArrowUpRight size={16} />
@@ -204,6 +240,12 @@ export default function Guidance({ id, orderId }) {
               </i>
               <span>
                 <b lang={target}>{cue.text}</b>
+                {id && s && (
+                  <em className={landmarkCheck(s, i)[0]}>
+                    {landmarkCheck(s, i)[0] === 'lost' ? <CircleHelp size={13} /> : <CircleCheck size={13} />}
+                    {landmarkCheck(s, i)[1]}
+                  </em>
+                )}
                 {(cue.subtitle || cue.text !== cue.english_text) && (
                   <small>{cue.subtitle || cue.english_text}</small>
                 )}
@@ -220,13 +262,12 @@ export default function Guidance({ id, orderId }) {
           </p>
         )}
         {s?.transcript && (
-          <details>
+          <details open>
             <summary>Customer transcript</summary>
             <p>{s.transcript}</p>
           </details>
         )}
         {!id && <small className="voiceFoot">Sample directions · Device speech</small>}
-        {s?.cache_hit && <small>Saved route</small>}
       </div>
     </div>
   )
