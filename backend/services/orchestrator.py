@@ -17,6 +17,7 @@ from models import (
     ExtractedLandmark,
     ExtractionResult,
     LANDMARK_COUNT,
+    MAX_CUE_WORDS,
     Language,
     PipelineStage,
     SessionCreate,
@@ -107,7 +108,8 @@ def _fallback_extraction(transcript: str) -> ExtractionResult:
             position=i + 1,
             name=part[:40],
             action=actions[i],
-            cue=part[:80],
+            # The last part often ends with what to tell security, so keep its end.
+            cue=" ".join(part.split()[-MAX_CUE_WORDS:] if i == 2 else part.split()[:MAX_CUE_WORDS]),
             is_placeholder=True,
         )
         for i, part in enumerate(parts)
@@ -549,7 +551,15 @@ async def process_directions(
             return await broadcast(session_id)
 
         return await publish(
-            session, tracker, extraction, transcript, customer_language, rider_language, seconds
+            session,
+            tracker,
+            extraction,
+            transcript,
+            customer_language,
+            rider_language,
+            seconds,
+            # Nobody reviews a phone call's cues, so one bad translation must not lose them all.
+            keep_unverified=called,
         )
     except Exception as error:
         restore(session, tracker, error)
@@ -595,12 +605,17 @@ async def publish(
     rider_language: Language,
     seconds: int,
     cache_hit: bool = False,
+    keep_unverified: bool = False,
 ) -> dict[str, Any]:
     if extraction.fallback_needed or len(extraction.landmarks) != LANDMARK_COUNT:
         raise InvalidTransition("The route needs clarification.")
     session_id = session["id"]
     await tracker.start(PipelineStage.TRANSLATION, SessionStatus.TRANSLATING_CUES)
-    translation = await translate_cues([item.cue for item in extraction.landmarks], rider_language)
+    translation = await translate_cues(
+        [item.cue for item in extraction.landmarks],
+        rider_language,
+        keep_unverified=keep_unverified,
+    )
     await tracker.finish(translation.model_dump(mode="json"))
 
     await tracker.start(PipelineStage.TTS, SessionStatus.TRANSLATING_CUES)
@@ -778,11 +793,12 @@ async def prepare_doubt_call(
 
 
 async def run_doubt_call(session: dict[str, Any], prompt: str) -> None:
-    """Place one AI doubt call with the rider's spoken question and refresh the cues."""
+    """Place one AI doubt call with the rider's spoken question and add the answer to the current cue."""
     session_id = session["id"]
     customer_language = Language(session["customer_language"])
     phone = international(session["customer_phone"]) or session["customer_phone"]
     tracker = StageTracker(session_id)
+    tracker.trace = dict(session["trace"])
     try:
         await tracker.start(PipelineStage.CALLING, SessionStatus.CALLING_CUSTOMER)
         call = await dial_customer(phone, session["customer_name"], customer_language, prompt)
@@ -806,16 +822,37 @@ async def run_doubt_call(session: dict[str, Any], prompt: str) -> None:
         return
 
     try:
-        await process_directions(
-            session,
-            tracker,
-            transcript=call.transcript,
-            reply=True,
-            seconds=call.duration_seconds,
-        )
+        await add_doubt_answer(session, call.transcript, call.duration_seconds)
     except Exception as error:
         logger.warning("Doubt call cues failed for %s: %s", session_id, type(error).__name__)
-        await broadcast(session_id)
+        restore(session, tracker, error)
+    await broadcast(session_id)
+
+
+async def add_doubt_answer(session: dict[str, Any], answer: str, seconds: int) -> None:
+    """Keep the three checked cues and the rider's place, and add what the customer just said."""
+    session_id = session["id"]
+    language = Language(session["rider_language"])
+    cue = session["cues"][session["current_cue_index"]]
+    note = f"The customer says: {answer.strip()[:300]}"
+    try:
+        spoken = await translate_text(note, Language.ENGLISH, language)
+    except SarvamError:
+        spoken = note  # English is better than losing the answer to the only doubt call.
+    text = f"{cue['text'].rstrip(' .')}. {spoken}"
+    clip = await synthesize_cue(text, language)
+    db.update_cue(cue["id"], f"{cue['english_text'].rstrip(' .')}. {note}", text, clip)
+    # The saved directions were not enough for this rider, so the next order must ask again.
+    landmark_cache.forget(session)
+    db.log_event(session_id, "DOUBT_ANSWERED", {"step": session["current_cue_index"] + 1})
+    db.update_session(
+        session_id,
+        status=session["status"],
+        pipeline_stage=session["pipeline_stage"],
+        transcript=f"{session['transcript']}\n{answer}",
+        call_duration_seconds=session["call_duration_seconds"] + seconds,
+        help_requested=False,
+    )
 
 
 async def resume_navigation(session_id: str) -> dict[str, Any]:

@@ -174,6 +174,10 @@ def source_wordings(cue: str, language: Language) -> tuple[str, str]:
     if language != Language.TAMIL and re.match(r"stop\s", source, re.I):
         # "Stop opposite X" can translate as "do not stop" or "stop stopping". "Halt" does not.
         return f"Please halt {source[5:]}", f"Stop there, {source[5:]}"
+    if match := re.match(r"(?:go |continue )?(straight )?past (.+)\.$", cue.strip().rstrip(".") + ".", re.I):
+        # Mayura can turn "past X" into "through X" in Tamil. "After crossing X" keeps it.
+        onward = "go straight" if match[1] else "keep going"
+        return source[0].upper() + source[1:], f"After crossing {match[2]}, {onward}."
     # Mayura can read lowercase "stop opposite ..." as a place name.
     return source[0].upper() + source[1:], f"Please {source[0].lower()}{source[1:]}"
 
@@ -193,7 +197,7 @@ def check_tamil_cue(cue: str, text: str) -> None:
         ("second", "இரண்டா|ரெண்டா|2வது|2-வது"),
     ):
         if re.search(rf"\b{word}\b", cue, re.I) and not re.search(pattern, text):
-            raise SarvamError(
+            raise WrongInstruction(
                 f"Tamil translation could not verify “{word}”. Review the directions."
             )
 
@@ -218,9 +222,15 @@ async def translate_text(
 
 
 async def translate_cues(
-    cues: list[str], target_language: Language, source_language: Language = EN
+    cues: list[str],
+    target_language: Language,
+    source_language: Language = EN,
+    keep_unverified: bool = False,
 ) -> TranslationResult:
-    """Translate cues in order. The result always has one translation per input cue."""
+    """Translate cues in order. The result always has one translation per input cue.
+
+    With `keep_unverified`, a cue whose translation fails the checks stays in the source language.
+    """
     if not settings.use_mock_sarvam:
         if source_language == target_language:
             return TranslationResult(
@@ -281,7 +291,15 @@ async def translate_cues(
                         *colour_warnings(locked, text, target_language),
                     ]
 
-            translated = await asyncio.gather(*(translate_locked(cue) for cue in cues))
+            async def translate_or_keep(cue: str) -> tuple[str, list[str]]:
+                try:
+                    return await translate_locked(cue)
+                except SarvamError as error:
+                    if not keep_unverified:
+                        raise
+                    return cue, [f"Kept “{cue}” untranslated. {error}"]
+
+            translated = await asyncio.gather(*(translate_or_keep(cue) for cue in cues))
             return TranslationResult(
                 translated_cues=[text for text, _ in translated],
                 warnings=[warning for _, warnings in translated for warning in warnings],

@@ -26,7 +26,8 @@ start, next and arrival are the three steps. Each is a physical landmark with ON
 - arrival: STOP at the final entrance, including the side if given.
 - name = visible place or object. LEFT/RIGHT means a real turn. PASS/STRAIGHT means going past something. Final arrival always uses STOP.
 - evidence = a continuous exact phrase copied from the transcript for that step.
-cues: exactly three strings, one for start, next and arrival in that order. Each is a short, practical instruction of 14 words or fewer (never more than 16). Write every cue in ENGLISH, even when the transcript is Hindi, Tamil or mixed: translate verbs, common objects and colours ("laal gate" is "red gate", "chai ki dukaan" is "tea shop"). Keep only names in the original. Start each word of a shop, brand, building or road name with a capital letter ("Apollo Pharmacy", "Gate B") and write everyday objects in lower case ("red gate"). Preserve proper nouns, shop names, before/after, opposites, numbers, colours, and any entry or handover instructions (such as telling security the door/flat number, gate code, floor, intercom, or bell). Never repeat the same landmark in two consecutive cues just to fill three steps (for example, do not write "go to the blue house" and then "stop at the blue house"); if the customer gives two route steps plus an entry/security instruction, use the third cue (arrival, action STOP) for that entry/security instruction. Keep an explicit ordinal when counting lanes, e.g. "second left". A gate on the right is STOP, with its side in the cue. Never add any side or number: an earlier right turn does not put the gate on the right. Never number the cues. Merge the starting approach into the first maneuver. Do not use an extra step for the approach.
+cues: exactly three strings, one for start, next and arrival in that order. Each is a short, practical instruction of 14 words or fewer (never more than 16). Write every cue in ENGLISH, even when the transcript is Hindi, Tamil or mixed: translate verbs, common objects and colours ("laal gate" is "red gate", "chai ki dukaan" is "tea shop"). Keep only names in the original. Start each word of a shop, brand, building or road name with a capital letter ("Apollo Pharmacy", "Gate B") and write everyday objects in lower case ("red gate"). Preserve proper nouns, shop names, before/after, opposites, numbers, colours, and any entry or handover instructions (such as telling security the door/flat number, gate code, floor, intercom, or bell). Never repeat the same landmark in two consecutive cues just to fill three steps (for example, do not write "go to the blue house" and then "stop at the blue house"); if the customer gives two route steps plus an entry/security instruction, use the third cue (arrival, action STOP) for that entry/security instruction.
+When the customer says what to tell security, the arrival cue must be two short sentences: "Stop at the <entrance>. Say <house or flat number> to the security guard." Its evidence is the exact phrase about security, starting from the entrance and its side when the cue names them. If only one turn comes before the entrance, start is going straight to the landmark near that turn (action STRAIGHT, "Go straight to the ATM"), and next is the turn itself, always naming its number and that landmark ("Take the second left after the ATM"). Both may quote the same phrase. If the customer says to go past a landmark, keep "past" in that cue. Keep an explicit ordinal when counting lanes, e.g. "second left". A gate on the right is STOP, with its side in the cue. Never add any side or number: an earlier right turn does not put the gate on the right. Never number the cues. Merge the starting approach into the first maneuver. Do not use an extra step for the approach.
 A road or starting landmark counts as the approach. A gate or house is a valid arrival. No street address is needed.
 is_ambiguous: true when a rider could not follow the route, because a step is missing or the directions are only vague proximity such as "near the temple" or "after the big tree". A common landmark is fine when it comes with a clear movement, such as "go past the temple" or "stop opposite the medical shop".
 follow_up_question: when is_ambiguous is true, ONE short polite question in the customer's language, asking for the most useful concrete visual landmark such as a shop name or gate colour. Otherwise an empty string.
@@ -153,6 +154,19 @@ def normalize(text: str) -> str:
     )
 
 
+def missing_entry_details(transcript: str, arrival_cue: str) -> bool:
+    """True if the customer said what to tell the guard and the arrival cue lost it."""
+    guard = r"\b(?:security|guard|watchman)\b"
+    for sentence in re.split(r"[.!?\n]+", transcript):
+        if re.search(guard, sentence, re.I) and re.search(r"\b(?:tell|say|inform)\b", sentence, re.I):
+            numbers = re.findall(r"\d+", sentence)
+            if not re.search(guard, arrival_cue, re.I) or any(
+                number not in re.findall(r"\d+", arrival_cue) for number in numbers
+            ):
+                return True
+    return False
+
+
 class InvalidDraft(Exception):
     """A route mismatch that the model can repair from the original input."""
 
@@ -186,7 +200,8 @@ def validate_step(
             }
             if stated != ({side} if side else set()):
                 raise InvalidDraft(
-                    "Match the destination side to the arrival quote. Opposite is not right or left."
+                    "Match the destination side to the arrival quote. Opposite is not right or left. "
+                    "If the cue names a side, start the quote at the words that state it."
                 )
     return ExtractedLandmark(
         **step.model_dump(),
@@ -239,6 +254,8 @@ def parse_draft(
     ]
     if missing_numbered_turn(transcript, steps):
         raise InvalidDraft("Keep the exact numbered turn from the customer's words.")
+    if missing_entry_details(transcript, cues[-1]):
+        raise InvalidDraft("Put what to tell the security guard in the arrival cue.")
     if not final_turn and not draft.readback.strip():
         raise InvalidDraft("Include a short confirmation in the customer language.")
     return ExtractionResult(

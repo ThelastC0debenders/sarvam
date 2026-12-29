@@ -31,7 +31,7 @@ from services.translate import (
 )
 from services.voice_agent import receive_outcome
 from services.sarvam import SarvamError
-from services.route_draft import parse_draft
+from services.route_draft import missing_entry_details, parse_draft
 from models import CallOutcome, Language
 from utils.mock_data import CUE_TEMPLATES, SCENARIOS
 from utils.prompts import NIGHT_HINTS, NOISY_QUESTIONS
@@ -90,6 +90,15 @@ class DirectionChecks(unittest.TestCase):
             check_tamil_cue("Stop opposite the medical shop", "மெடிகல் ஷாப்-க்கு எதிரா நிற்காதீங்க")
         with self.assertRaises(SarvamError):
             check_tamil_cue("Go straight past the temple", "கோயிலின் வழியாக நேராகச் செல்லுங்கள்.")
+
+    def test_entry_details_must_reach_the_arrival_cue(self):
+        said = "Take the second left. Tell house number 42 to the security."
+        self.assertFalse(missing_entry_details(
+            said, "Stop at the gate. Say house number 42 to the security guard."
+        ))
+        self.assertTrue(missing_entry_details(said, "Stop at house number 42"))
+        self.assertTrue(missing_entry_details(said, "Stop at the security guard"))
+        self.assertFalse(missing_entry_details("Go past the security office.", "Stop at the gate"))
 
     def test_tamil_ordinal_and_gate_side(self):
         text = "பஸ் ஸ்டாப். இரண்டாவது லெஃப்ட் எடுங்க. வலது பக்கம் நீல கேட்."
@@ -613,6 +622,15 @@ class Pipeline(unittest.TestCase):
         self.assertEqual((ready["transcript"], ready["call_duration_seconds"]), (TRANSCRIPT, 32))
         self.assertEqual(len(ready["cues"]), 3)
 
+    def test_call_keeps_the_english_cue_when_translation_fails(self):
+        turns = [{"role": "user", "en_text": TRANSCRIPT}]
+        with patch("services.translate.check_directions", side_effect=WrongInstruction("bad")):
+            ready = self.dial(
+                {"status": "connected", "duration": 20, "interaction_transcript": turns}
+            )
+        self.assertEqual(ready["status"], "READY_FOR_RIDER")
+        self.assertEqual([c["text"] for c in ready["cues"]], [c["english_text"] for c in ready["cues"]])
+
     def test_doubt_call_runs_once_then_exposes_driver_phone(self):
         initial_turns = [
             {"role": "agent", "en_text": "Where should the rider start?"},
@@ -638,6 +656,9 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(updated["status"], "READY_FOR_RIDER")
         self.assertEqual(updated["clarify_count"], 1)
         self.assertEqual(updated["driver_call_phone"], "+919000000077")
+        # The answer joins the cue the rider was on. The other cues stay as they were.
+        self.assertIn(doubt_turns[1]["en_text"], updated["cues"][0]["english_text"])
+        self.assertEqual(updated["cues"][1:], ready["cues"][1:])
 
         second = self.api.post(
             self.path + "/doubt-call",

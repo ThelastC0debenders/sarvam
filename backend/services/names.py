@@ -13,7 +13,7 @@ FIRST_TOKEN = 7001
 
 INSTRUCTION_WORDS = set(
     """turn take go pass stop halt walk ride drive cross continue keep enter exit look find follow
-    reach move head wait then and from at to the on in into near by after before behind beside
+    reach move head wait then and say tell from at to the on in into near by after before behind beside
     opposite past through towards until left right straight next there please your slow
     first second third fourth fifth sixth seventh eighth ninth tenth""".split()
 )
