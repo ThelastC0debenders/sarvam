@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 import time
 from collections import defaultdict
 from typing import Any
@@ -12,6 +13,8 @@ import db
 from config import settings
 from services.sarvam import SarvamError
 from models import (
+    CueAction,
+    ExtractedLandmark,
     ExtractionResult,
     LANDMARK_COUNT,
     Language,
@@ -26,7 +29,7 @@ from services.commands import Command, parse_command
 from services.light import period
 from services.llm import clarify_cue, extract_landmarks
 from services.stt import NoSpeech, transcribe_audio
-from services.translate import translate_cues
+from services.translate import translate_cues, translate_text
 from services.tts import synthesize_cue
 from services.voice_agent import (
     calls_configured,
@@ -89,11 +92,45 @@ async def broadcast(session_id: str) -> dict[str, Any]:
     return session
 
 
+def _fallback_extraction(transcript: str) -> ExtractionResult:
+    """Turn any non-empty call transcript into 3 usable cues when strict extraction falls back."""
+    parts = [p.strip() for p in re.split(r"[.!?\n]+", transcript) if p.strip()]
+    if not parts:
+        parts = [transcript.strip()]
+    while len(parts) < LANDMARK_COUNT:
+        parts.append(parts[-1])
+    if len(parts) > LANDMARK_COUNT:
+        parts = [parts[0], parts[1], ". ".join(parts[2:])]
+    actions = (CueAction.PASS, CueAction.PASS, CueAction.STOP)
+    landmarks = [
+        ExtractedLandmark(
+            position=i + 1,
+            name=part[:40],
+            action=actions[i],
+            cue=part[:80],
+            is_placeholder=True,
+        )
+        for i, part in enumerate(parts)
+    ]
+    return ExtractionResult(
+        landmarks=landmarks,
+        confidence=0.6,
+        fallback_needed=False,
+        is_ambiguous=True,
+        provider="transcript-fallback",
+    )
+
+
 def load(session_id: str) -> dict[str, Any]:
     session = db.get_session(session_id)
     if session is None:
         raise SessionNotFound(session_id)
-    return session | {"voice_note": voice_note(session)}
+    driver_phone = (
+        international(session["customer_phone"])
+        if session["clarify_count"] >= 1 and reachable_number(session["customer_phone"])
+        else None
+    )
+    return session | {"voice_note": voice_note(session), "driver_call_phone": driver_phone}
 
 
 # --- Customer call pipeline ---
@@ -206,6 +243,36 @@ async def serve_cached_route(session: dict[str, Any], route: ExtractionResult) -
 last_mile_tasks: set[asyncio.Task[None]] = set()
 
 
+def schedule_accept_call(session_id: str) -> None:
+    """Start a consented customer call as soon as the rider accepts so cues are ready early."""
+    task = asyncio.create_task(begin_on_accept(session_id))
+    last_mile_tasks.add(task)
+    task.add_done_callback(last_mile_tasks.discard)
+
+
+async def begin_on_accept(session_id: str) -> None:
+    """Check cached landmarks or call the consented customer right after accept."""
+    try:
+        if load(session_id)["status"] != SessionStatus.CREATED:
+            return
+        db.update_session(session_id, light=period())
+        session, route = prepare_session(session_id)
+        if route:
+            await serve_cached_route(session, route)
+        elif (
+            session.get("call_consent")
+            and (settings.use_mock_sarvam or calls_configured())
+            and reachable_number(session["customer_phone"])
+        ):
+            claimed = await claim_call(session_id)
+            await broadcast(session_id)
+            await call_customer(claimed)
+            await request_directions(session_id)
+        await broadcast(session_id)
+    except Exception as error:
+        logger.warning("Accept preparation failed for session %s: %s", session_id, type(error).__name__)
+
+
 async def activate_due() -> None:
     """Start guidance for every rider who has just come within the activation radius."""
     claimed = delivery.claim_due()
@@ -228,7 +295,13 @@ async def begin_last_mile(session_id: str) -> None:
             session, route = prepare_session(session_id)
             if route:
                 await serve_cached_route(session, route)
-            await request_directions(session_id)
+            elif session.get("call_consent") and (settings.use_mock_sarvam or calls_configured()) and reachable_number(session["customer_phone"]):
+                claimed = await claim_call(session_id)
+                await broadcast(session_id)
+                await call_customer(claimed)
+                await request_directions(session_id)
+            else:
+                await request_directions(session_id)
         await broadcast(session_id)
     except Exception as error:
         logger.warning("Last mile failed for session %s: %s", session_id, type(error).__name__)
@@ -237,7 +310,7 @@ async def begin_last_mile(session_id: str) -> None:
 async def request_directions(session_id: str) -> None:
     """Send the spoken question to the customer's app. This never dials a phone."""
     session = load(session_id)
-    if session["status"] != SessionStatus.CREATED:
+    if session["status"] not in (SessionStatus.CREATED, SessionStatus.AWAITING_VOICE_NOTE):
         return
     language = Language(session["customer_language"])
     prompt = opening_prompt(session["customer_name"], language, session["light"])
@@ -249,7 +322,7 @@ async def request_directions(session_id: str) -> None:
             audio_url = clip.audio_url
     except Exception as error:  # The app still shows the question and can read it aloud.
         logger.warning("No voice for the request in %s: %s", session_id, type(error).__name__)
-    if load(session_id)["status"] == SessionStatus.CREATED:
+    if load(session_id)["status"] in (SessionStatus.CREATED, SessionStatus.AWAITING_VOICE_NOTE):
         db.log_event(
             session_id, "DIRECTIONS_REQUESTED", {"prompt": prompt, "audio_url": audio_url}
         )
@@ -260,6 +333,8 @@ async def claim_call(session_id: str) -> dict[str, Any]:
     session = load(session_id)
     if session["status"] not in DIAL_STATES:
         raise InvalidTransition(f"Cannot call the customer while {session['status']}")
+    if not session.get("call_consent") and (session.get("delivery_id") or not settings.use_mock_sarvam):
+        raise InvalidTransition("Customer has not consented to a call.")
     if not settings.use_mock_sarvam:
         if not calls_configured():
             raise InvalidTransition("Calls are not set up. Add the VOICE_AGENT values to backend/.env.")
@@ -432,12 +507,14 @@ async def process_directions(
         extraction = await extract_landmarks(
             transcript,
             customer_language,
-            final_turn=follow_ups >= MAX_FOLLOW_UPS,
+            final_turn=called or follow_ups >= MAX_FOLLOW_UPS,
             night=session["light"] == "night",
             noisy=noisy,
         )
         await tracker.finish(extraction.model_dump(mode="json"))
-        if extraction.fallback_needed or not settings.use_mock_sarvam:
+        if called and extraction.fallback_needed:
+            extraction = _fallback_extraction(transcript)
+        if extraction.fallback_needed or (not settings.use_mock_sarvam and not called):
             status = (
                 SessionStatus.NEEDS_CLARIFICATION
                 if extraction.fallback_needed
@@ -656,6 +733,89 @@ async def request_clarification(session_id: str) -> dict[str, Any]:
         help_requested=False,
     )
     return await broadcast(session_id)
+
+
+async def prepare_doubt_call(
+    session_id: str, audio: bytes, filename: str
+) -> tuple[dict[str, Any], str]:
+    """Transcribe a rider's spoken doubt and reserve the session for one AI follow-up call."""
+    session = load_for_rider(session_id)
+    if session["clarify_count"] >= 1:
+        raise InvalidTransition(
+            "You have already used your AI doubt call. Please call the customer directly."
+        )
+    if not session.get("call_consent") and (session.get("delivery_id") or not settings.use_mock_sarvam):
+        raise InvalidTransition("Customer has not consented to a call.")
+    if not settings.use_mock_sarvam:
+        if not calls_configured():
+            raise InvalidTransition("Calls are not set up. Add the VOICE_AGENT values to backend/.env.")
+        if not reachable_number(session["customer_phone"]):
+            raise InvalidTransition(
+                "This is a sample number or has no country code, so it will not be called."
+            )
+
+    rider_language = Language(session["rider_language"])
+    customer_language = Language(session["customer_language"])
+    speech = await transcribe_audio(audio, filename, rider_language)
+    doubt = speech.transcript.strip()
+    if not doubt:
+        raise InvalidTransition("Could not hear your doubt. Please speak clearly and try again.")
+
+    if rider_language != customer_language:
+        prompt = await translate_text(doubt, rider_language, customer_language)
+    else:
+        prompt = doubt
+
+    db.log_event(session_id, "DOUBT_CALL_REQUESTED", {"doubt": doubt})
+    db.update_session(
+        session_id,
+        clarify_count=session["clarify_count"] + 1,
+        status=SessionStatus.CALLING_CUSTOMER,
+        pipeline_stage=PipelineStage.CALLING,
+        help_requested=False,
+    )
+    return session, prompt
+
+
+async def run_doubt_call(session: dict[str, Any], prompt: str) -> None:
+    """Place one AI doubt call with the rider's spoken question and refresh the cues."""
+    session_id = session["id"]
+    customer_language = Language(session["customer_language"])
+    phone = international(session["customer_phone"]) or session["customer_phone"]
+    tracker = StageTracker(session_id)
+    try:
+        await tracker.start(PipelineStage.CALLING, SessionStatus.CALLING_CUSTOMER)
+        call = await dial_customer(phone, session["customer_name"], customer_language, prompt)
+        attempt = call.model_dump(mode="json", include={"status", "failure_reason"})
+        db.log_event(session_id, "CALL_ATTEMPTED", attempt | {"attempt": 1, "doubt_call": True})
+        if call.status != "completed" or not call.transcript:
+            await tracker.finish({"attempts": [attempt]}, "error")
+            db.update_session(
+                session_id,
+                status=session["status"],
+                pipeline_stage=session["pipeline_stage"],
+                help_requested=False,
+            )
+            await broadcast(session_id)
+            return
+        await tracker.finish(call.model_dump(mode="json") | {"attempts": [attempt]})
+    except Exception as error:
+        logger.warning("Doubt call failed for session %s: %s", session_id, type(error).__name__)
+        restore(session, tracker, error)
+        await broadcast(session_id)
+        return
+
+    try:
+        await process_directions(
+            session,
+            tracker,
+            transcript=call.transcript,
+            reply=True,
+            seconds=call.duration_seconds,
+        )
+    except Exception as error:
+        logger.warning("Doubt call cues failed for %s: %s", session_id, type(error).__name__)
+        await broadcast(session_id)
 
 
 async def resume_navigation(session_id: str) -> dict[str, Any]:

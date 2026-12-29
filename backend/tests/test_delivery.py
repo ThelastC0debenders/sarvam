@@ -224,6 +224,17 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(events.count("DIRECTIONS_REQUESTED"), 1)
         self.assertEqual([e[0] for e in self.orders()[0]["events"]].count("lastmile"), 1)
 
+    def test_consented_delivery_calls_once_on_accept(self):
+        url = self.accept(phone="+91 90000 00077", call_consent=True)
+        self.assertNotIn("phone", self.orders()[0])
+        session = self.until(url, "READY_FOR_RIDER")
+        self.assertNotIn("customer_phone", session)
+        self.assertIsNone(session["driver_call_phone"])
+        self.assertEqual(self.event_types(session).count("CALL_ATTEMPTED"), 1)
+        self.act("pickup")
+        self.act("jump", remaining=200)
+        self.assertEqual(self.event_types(self.client.get(url).json()).count("CALL_ATTEMPTED"), 1)
+
     def test_moving_simulation_triggers_without_a_request_and_waits(self):
         url = self.accept()
         self.act("pickup")

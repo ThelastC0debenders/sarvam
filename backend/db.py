@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     order_id TEXT NOT NULL,
     customer_name TEXT NOT NULL,
     customer_phone TEXT NOT NULL,
+    call_consent INTEGER NOT NULL DEFAULT 0,
     customer_language TEXT NOT NULL,
     rider_name TEXT NOT NULL,
     rider_language TEXT NOT NULL,
@@ -106,6 +107,7 @@ CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id);
 
 # Added after the first release. init_db adds any that an existing database lacks.
 SESSION_COLUMNS = {
+    "call_consent": "INTEGER NOT NULL DEFAULT 0",
     "building_name": "TEXT",
     "pin_code": "TEXT",
     "follow_up_question": "TEXT",

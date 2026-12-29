@@ -26,7 +26,7 @@ start, next and arrival are the three steps. Each is a physical landmark with ON
 - arrival: STOP at the final entrance, including the side if given.
 - name = visible place or object. LEFT/RIGHT means a real turn. PASS/STRAIGHT means going past something. Final arrival always uses STOP.
 - evidence = a continuous exact phrase copied from the transcript for that step.
-cues: exactly three strings, one for start, next and arrival in that order. Each is a short instruction of 8 words or fewer, never more than 10. Write every cue in ENGLISH, even when the transcript is Hindi, Tamil or mixed: translate verbs, common objects and colours ("laal gate" is "red gate", "chai ki dukaan" is "tea shop"). Keep only names in the original. Start each word of a shop, brand, building or road name with a capital letter ("Apollo Pharmacy", "Gate B") and write everyday objects in lower case ("red gate"). Preserve proper nouns, shop names, before/after, opposites, numbers and colours. Keep an explicit ordinal when counting lanes, e.g. "second left". A gate on the right is STOP, with its side in the cue. Never add any side or number: an earlier right turn does not put the gate on the right. Never number the cues. Merge the starting approach into the first maneuver. Do not use an extra step for the approach.
+cues: exactly three strings, one for start, next and arrival in that order. Each is a short, practical instruction of 14 words or fewer (never more than 16). Write every cue in ENGLISH, even when the transcript is Hindi, Tamil or mixed: translate verbs, common objects and colours ("laal gate" is "red gate", "chai ki dukaan" is "tea shop"). Keep only names in the original. Start each word of a shop, brand, building or road name with a capital letter ("Apollo Pharmacy", "Gate B") and write everyday objects in lower case ("red gate"). Preserve proper nouns, shop names, before/after, opposites, numbers, colours, and any entry or handover instructions (such as telling security the door/flat number, gate code, floor, intercom, or bell). Never repeat the same landmark in two consecutive cues just to fill three steps (for example, do not write "go to the blue house" and then "stop at the blue house"); if the customer gives two route steps plus an entry/security instruction, use the third cue (arrival, action STOP) for that entry/security instruction. Keep an explicit ordinal when counting lanes, e.g. "second left". A gate on the right is STOP, with its side in the cue. Never add any side or number: an earlier right turn does not put the gate on the right. Never number the cues. Merge the starting approach into the first maneuver. Do not use an extra step for the approach.
 A road or starting landmark counts as the approach. A gate or house is a valid arrival. No street address is needed.
 is_ambiguous: true when a rider could not follow the route, because a step is missing or the directions are only vague proximity such as "near the temple" or "after the big tree". A common landmark is fine when it comes with a clear movement, such as "go past the temple" or "stop opposite the medical shop".
 follow_up_question: when is_ambiguous is true, ONE short polite question in the customer's language, asking for the most useful concrete visual landmark such as a shop name or gate colour. Otherwise an empty string.
@@ -164,7 +164,7 @@ def validate_step(
     if not step.name.strip() or not evidence or evidence not in normalize(transcript):
         raise InvalidDraft("Use an exact quote from the directions for each landmark.")
     if not 1 <= len(cue.split()) <= MAX_CUE_WORDS:
-        raise InvalidDraft("Shorten each cue to ten English words or fewer.")
+        raise InvalidDraft(f"Shorten each cue to {MAX_CUE_WORDS} English words or fewer.")
     if NOT_ENGLISH.search(cue):
         raise InvalidDraft("Translate every cue fully into English.")
     turn = numbered_turn(cue)
@@ -239,7 +239,7 @@ def parse_draft(
     ]
     if missing_numbered_turn(transcript, steps):
         raise InvalidDraft("Keep the exact numbered turn from the customer's words.")
-    if not draft.readback.strip():
+    if not final_turn and not draft.readback.strip():
         raise InvalidDraft("Include a short confirmation in the customer language.")
     return ExtractionResult(
         landmarks=steps,
@@ -263,7 +263,7 @@ async def extract_draft(
     )
     instructions = (
         INSTRUCTIONS
-        + (NIGHT if night else "")
+        + (NIGHT if night and not final_turn else "")
         + (NOISY if noisy else "")
         + (FINAL_TURN if final_turn else "")  # Last, because it withdraws any question.
     )

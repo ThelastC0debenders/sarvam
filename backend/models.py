@@ -3,7 +3,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
-MAX_CUE_WORDS = 10
+MAX_CUE_WORDS = 16
 LANDMARK_COUNT = 3
 
 
@@ -152,6 +152,7 @@ class SessionCreate(BaseModel):
         str, StringConstraints(strip_whitespace=True, pattern=r"^\+?[0-9][0-9 \-]{7,15}$")
     ]
     customer_language: Language
+    call_consent: bool = False
     rider_name: ShortText
     rider_language: Language
     raw_address: Annotated[
@@ -193,6 +194,7 @@ class EventOut(BaseModel):
 
 
 class SessionSummary(SessionCreate):
+    customer_phone: str = Field(exclude=True)
     id: str
     status: SessionStatus
     confidence: float | None
@@ -235,6 +237,7 @@ class SessionDetail(SessionSummary):
     cues: list[CueOut]
     events: list[EventOut]
     voice_note: VoiceNoteRequest | None = None
+    driver_call_phone: str | None = None
 
 
 class CurrentCue(BaseModel):

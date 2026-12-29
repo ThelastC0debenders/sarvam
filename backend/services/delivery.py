@@ -74,6 +74,8 @@ class Checkout(BaseModel):
         min_length=1, max_length=10
     )
     customer: ShortText
+    phone: str = Field(default="", max_length=32)
+    call_consent: bool = False
     address: ShortText
     language: Language
     pin: tuple[
@@ -153,6 +155,11 @@ def find_checkout(key, con=None):
 
 
 async def checkout(data):
+    from services.contact import reachable_number
+
+    data.phone = data.phone.strip() if data.call_consent else ""
+    if data.call_consent and not reachable_number(data.phone):
+        raise HTTPException(422, "Enter a reachable phone number with country code to consent to calls.")
     shop = SHOPS.get(data.restaurant)
     if not shop or data.items.keys() - shop["menu"].keys():
         raise HTTPException(422, "Pick dishes from one restaurant.")
@@ -182,7 +189,9 @@ async def checkout(data):
 
 
 def unpack(row):
-    return json.loads(row["payload"]) | {k: row[k] for k in row.keys() if k != "payload"}
+    payload = json.loads(row["payload"])
+    payload.pop("phone", None)
+    return payload | {k: row[k] for k in row.keys() if k != "payload"}
 
 
 def snapshot():
@@ -314,7 +323,8 @@ def change(order_id, cmd):
                     SessionCreate(
                         order_id=f"GG-{order_id:04}",
                         customer_name=data["customer"],
-                        customer_phone="+91 90000 00001",
+                        customer_phone=data.get("phone") or "+91 90000 00001",
+                call_consent=data.get("call_consent", False),
                         customer_language=data["language"],
                         rider_name=driver["name"],
                         rider_language=driver["language"],

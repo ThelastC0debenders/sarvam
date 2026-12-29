@@ -353,7 +353,7 @@ export default function Customer(app) {
   const [key, pick] = useState(null)
   const [cart, setCart] = useState({})
   const [checkout, setCheckout] = useState(false)
-  const [info, setInfo] = useState({ ...demo, reuse: false })
+  const [info, setInfo] = useState({ ...demo, reuse: false, phone: "", call_consent: false })
   const [pin, setPin] = useState(data.pin)
   const [locating, setLocating] = useState(false)
   const attempt = useRef(null)
@@ -597,6 +597,16 @@ export default function Customer(app) {
               Moving the pin sends its position to a public routing service. Use fictional details
               for the name and address.
             </small>
+            <label className="row">
+              <input type="checkbox" checked={info.call_consent} onChange={(e) => setInfo({ ...info, call_consent: e.target.checked })} />
+              I agree to a call for delivery directions
+            </label>
+            {info.call_consent && (
+              <label>
+                Phone number with country code
+                <input type="tel" required maxLength="32" value={info.phone} onChange={(e) => setInfo({ ...info, phone: e.target.value })} placeholder="+91..." />
+              </label>
+            )}
             <label>
               Directions language
               <Language value={info.language} onChange={(language) => setInfo({ ...info, language })} />
@@ -613,7 +623,7 @@ export default function Customer(app) {
               Place demo order · ₹{total + data.fee}
             </button>
             <small>
-              No payment or phone call. Everyone using this demo can see its orders.
+              No payment. Everyone using this demo can see its orders. If you opt in, the number is sent to the calling provider when calling is configured; otherwise use the directions form.
               {app.mode && !app.mode.mock && ' Your name and directions go to Sarvam to make the voice messages.'}
             </small>
           </div>

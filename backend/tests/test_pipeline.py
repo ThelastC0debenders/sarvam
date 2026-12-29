@@ -331,6 +331,10 @@ class Pipeline(unittest.TestCase):
                 return httpx.Response(200, json={
                     "source_language_code": "en-IN", "translated_text": next(self.tamil_results)
                 })
+            if data["source_language_code"] == "kn-IN" and data["target_language_code"] == "hi-IN":
+                return httpx.Response(200, json={
+                    "source_language_code": "kn-IN", "translated_text": "मंदिर के बाद कौन सी गली?"
+                })
             self.assertEqual(data["target_language_code"], "kn-IN")
             return httpx.Response(
                 200,
@@ -418,7 +422,9 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(self.submit().json()["status"], "NEEDS_CLARIFICATION")
 
     def test_overlong_cue_requests_clarification(self):
-        self.steps[0]["cue"] = "From the bus stop go straight on past the green medical shop"
+        self.steps[0]["cue"] = (
+            "From the bus stop go straight on past the green medical shop and the big yellow temple"
+        )
         self.assertEqual(self.submit().json()["status"], "NEEDS_CLARIFICATION")
         self.assertEqual(self.paths.count("/v2/chat/completions"), 2)
 
@@ -568,7 +574,7 @@ class Pipeline(unittest.TestCase):
 
     def dial(self, *outcomes, **changes):
         """Call a customer. Each outcome is a webhook payload, or None if none arrives."""
-        self.path = self.create(**{"customer_phone": "+91 90000 00077"} | changes)["path"]
+        self.path = self.create(**{"customer_phone": "+91 90000 00077", "call_consent": True} | changes)["path"]
         self.outcomes = iter(outcomes)
         response = self.api.post(self.path + "/call")
         self.assertEqual(response.status_code, 202, response.text)
@@ -594,18 +600,50 @@ class Pipeline(unittest.TestCase):
         self.assertIsNone(reply["voice_note"])
         self.assertEqual(reply["trace"]["CALLING"]["output"], {"source": "voice_note"})
 
-    def test_answered_retry_becomes_a_draft(self):
+    def test_answered_retry_publishes_cues(self):
         turns = [
             {"role": "agent", "en_text": "Where should the rider start?"},
             {"role": "user", "en_text": TRANSCRIPT},
         ]
-        draft = self.dial(
+        ready = self.dial(
             {"status": "no_answer"},
             {"status": "connected", "duration": 31.6, "interaction_transcript": turns},
         )
-        self.assertEqual(draft["status"], "AWAITING_CONFIRMATION")
-        self.assertEqual((draft["transcript"], draft["call_duration_seconds"]), (TRANSCRIPT, 32))
-        self.assertEqual(self.confirm(draft).status_code, 200)
+        self.assertEqual(ready["status"], "READY_FOR_RIDER")
+        self.assertEqual((ready["transcript"], ready["call_duration_seconds"]), (TRANSCRIPT, 32))
+        self.assertEqual(len(ready["cues"]), 3)
+
+    def test_doubt_call_runs_once_then_exposes_driver_phone(self):
+        initial_turns = [
+            {"role": "agent", "en_text": "Where should the rider start?"},
+            {"role": "user", "en_text": TRANSCRIPT},
+        ]
+        ready = self.dial(
+            {"status": "connected", "duration": 20, "interaction_transcript": initial_turns},
+        )
+        self.assertEqual(ready["status"], "READY_FOR_RIDER")
+        self.assertIsNone(ready["driver_call_phone"])
+
+        doubt_turns = [
+            {"role": "agent", "en_text": "Which lane after the temple?"},
+            {"role": "user", "en_text": "Take the second left after the temple to the blue gate"},
+        ]
+        self.outcomes = iter([{"status": "connected", "duration": 15, "interaction_transcript": doubt_turns}])
+        res = self.api.post(
+            self.path + "/doubt-call",
+            files={"audio": ("doubt.webm", b"fixture", "application/octet-stream")},
+        )
+        self.assertEqual(res.status_code, 202, res.text)
+        updated = self.api.get(self.path).json()
+        self.assertEqual(updated["status"], "READY_FOR_RIDER")
+        self.assertEqual(updated["clarify_count"], 1)
+        self.assertEqual(updated["driver_call_phone"], "+919000000077")
+
+        second = self.api.post(
+            self.path + "/doubt-call",
+            files={"audio": ("doubt2.webm", b"fixture", "application/octet-stream")},
+        )
+        self.assertEqual(second.status_code, 409)
 
     def test_unknown_outcome_is_never_redialled(self):
         settings.call_timeout_seconds = 0.01
@@ -613,7 +651,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
 
     def test_open_question_survives_missed_calls(self):
-        self.path = self.create(customer_phone="+91 90000 00077")["path"]
+        self.path = self.create(customer_phone="+91 90000 00077", call_consent=True)["path"]
         self.question, self.steps = "Kaunsi left?", []
         self.submit("Green medical")
         self.outcomes = iter(({"status": "failed"}, {"status": "failed"}))
@@ -626,9 +664,14 @@ class Pipeline(unittest.TestCase):
         reply = self.record("reply.ogg", reply_to=missed["revision"]).json()
         self.assertTrue(reply["transcript"].startswith("Green medical\n"))
 
+    def test_call_requires_consent(self):
+        self.path = self.create(customer_phone="+91 90000 00077", call_consent=False)["path"]
+        self.assertEqual(self.api.post(self.path + "/call").status_code, 409)
+        self.assertFalse(self.calls)
+
     def test_calls_that_must_not_be_placed(self):
         self.assertEqual(self.api.post(self.path + "/call").status_code, 409)  # Sample number.
-        self.path = self.create(customer_phone="+91 90000 00077")["path"]
+        self.path = self.create(customer_phone="+91 90000 00077", call_consent=True)["path"]
         settings.public_base_url = ""
         self.assertEqual(self.api.post(self.path + "/call").status_code, 409)
         self.assertFalse(self.calls)

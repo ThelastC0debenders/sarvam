@@ -26,6 +26,7 @@ const EMPTY_FORM = {
   order_id: '',
   customer_name: '',
   customer_phone: '',
+  call_consent: false,
   customer_language: 'hi-IN',
   rider_name: '',
   rider_language: 'ta-IN',
@@ -368,6 +369,10 @@ export default function DispatchPipeline({
           <p className="text-xs text-neutral-600">
             Optional. Add both to reuse confirmed cues for every flat in the building.
           </p>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={form.call_consent} onChange={(e) => setForm({ ...form, call_consent: e.target.checked })} />
+            Customer has agreed to a call for directions
+          </label>
           <button type="submit" className="btn-primary w-full" disabled={busy}>
             Create session
           </button>

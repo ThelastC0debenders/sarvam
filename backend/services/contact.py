@@ -50,7 +50,7 @@ def voice_note(session: dict[str, Any]) -> dict[str, Any] | None:
         parts.append(NIGHT_HINTS[language])
     message = "\n".join(parts)
 
-    number = None if settings.use_mock_sarvam else reachable_number(session["customer_phone"])
+    number = None if settings.use_mock_sarvam or session.get("delivery_id") else reachable_number(session["customer_phone"])
     return {
         "message": message,
         "whatsapp_url": number and f"https://wa.me/{number[1:]}?text={quote(message)}",

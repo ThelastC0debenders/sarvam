@@ -332,9 +332,32 @@ function Job({ order: o, r, handsFree, ...app }) {
           <Ride {...{ order: o, position, act, pending, live, setLive, gpsNote }} />
         )}
         {goingToShop && (
-          <button className="primary" disabled={pending} onClick={() => act(o, 'pickup')}>
-            Confirm pickup
-          </button>
+          <>
+            {(ready || asking(o)) && (
+              <div className="lastMile" role="status">
+                <Headphones size={20} />
+                <p>
+                  {ready
+                    ? 'Your directions are ready. Hear them before you arrive.'
+                    : 'Calling ' + o.customer + ' for directions…'}
+                </p>
+              </div>
+            )}
+            {ready && (
+              <button
+                className="outlineBtn"
+                onClick={() => {
+                  setEar(true)
+                  window.scrollTo(0, 0)
+                }}
+              >
+                <Headphones size={17} /> Hear cues now
+              </button>
+            )}
+            <button className="primary" disabled={pending} onClick={() => act(o, 'pickup')}>
+              Confirm pickup
+            </button>
+          </>
         )}
         {riding && (
           <>

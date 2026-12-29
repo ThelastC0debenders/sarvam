@@ -34,6 +34,8 @@ async def update_driver(rider: str, profile: Profile):
 @router.post("/api/v1/orders/{order_id}")
 async def update(order_id: int, cmd: delivery.Action):
     session_id = delivery.change(order_id, cmd)
+    if cmd.action == "accept" and session_id:
+        orchestrator.schedule_accept_call(session_id)
     if cmd.action == "fail" and cmd.reason == "address" and session_id:
         # These directions did not lead to the door, so the next order must ask again.
         landmark_cache.forget(orchestrator.load(session_id))

@@ -198,6 +198,25 @@ def check_tamil_cue(cue: str, text: str) -> None:
             )
 
 
+async def translate_text(
+    text: str, source_language: Language, target_language: Language
+) -> str:
+    """Translate free-form text (such as a rider's spoken doubt) without cue-direction rules."""
+    if source_language == target_language or settings.use_mock_sarvam:
+        return text
+    async with client("Translation") as api:
+        result = await api.text.translate(
+            input=text,
+            source_language_code=source_language.value,
+            target_language_code=target_language.value,
+            model="mayura:v1",
+            mode="formal" if target_language == Language.TAMIL else "modern-colloquial",
+            output_script="fully-native",
+            numerals_format="international",
+        )
+        return result.translated_text.strip() or text
+
+
 async def translate_cues(
     cues: list[str], target_language: Language, source_language: Language = EN
 ) -> TranslationResult:

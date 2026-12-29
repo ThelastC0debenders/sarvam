@@ -1,10 +1,11 @@
-import { Headphones, ArrowRight, RotateCcw, CircleHelp, CheckCircle } from 'lucide-react'
+import { Headphones, ArrowRight, RotateCcw, CircleHelp, CheckCircle, Mic, PhoneCall } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   clarifyCue,
   clipUrl,
   completeSession,
+  doubtCall,
   nextCue,
   recogniseCommand,
   repeatCue,
@@ -59,8 +60,17 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
   const [pending, setPending] = useState(null)
   const [voiceOn, setVoiceOn] = useState(handsFree)
   const [micError, setMicError] = useState(false)
+  const [doubtState, setDoubtState] = useState('idle') // 'idle' | 'recording'
+  const [doubtSeconds, setDoubtSeconds] = useState(0)
+  const [doubtError, setDoubtError] = useState(null)
   const busy = useRef(false)
   const recognising = useRef(false)
+  const doubtCapture = useRef(null)
+
+  useEffect(() => () => {
+    doubtCapture.current?.release?.()
+    doubtCapture.current = null
+  }, [])
 
   const navigating = session?.status === 'NAVIGATING'
   const cue = session?.cues[session.current_cue_index]
@@ -103,7 +113,83 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
   }
 
   const helping = Boolean(session?.help_requested)
+  const canDoubtCall = (session?.clarify_count ?? 0) < 1
+  const driverPhone = session?.driver_call_phone
   const isLast = session?.current_cue_index === session?.cues.length - 1
+
+  async function toggleDoubtRecording() {
+    if (doubtState === 'recording') {
+      doubtCapture.current?.stop?.()
+      return
+    }
+    if (busy.current) return
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      setDoubtError('Microphone unavailable. Open over HTTPS or localhost.')
+      return
+    }
+    cancelSpeech()
+    setSpeaking(false)
+    setDoubtError(null)
+    const capture = {}
+    doubtCapture.current = capture
+    try {
+      const mimeType = ['audio/webm;codecs=opus', 'audio/mp4'].find((t) =>
+        MediaRecorder.isTypeSupported(t),
+      )
+      if (!mimeType) throw new Error()
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      })
+      capture.release = () => {
+        clearInterval(capture.timer)
+        clearTimeout(capture.limit)
+        stream.getTracks().forEach((t) => t.stop())
+      }
+      if (doubtCapture.current !== capture) return capture.release()
+      const recorder = new MediaRecorder(stream, { mimeType })
+      const chunks = []
+      recorder.ondataavailable = (e) => {
+        if (e.data.size) chunks.push(e.data)
+      }
+      recorder.onerror = () => {
+        capture.release?.()
+        doubtCapture.current = null
+        setDoubtState('idle')
+        setDoubtError('Recording failed. Tap Doubt Call to retry.')
+      }
+      recorder.onstop = async () => {
+        capture.release?.()
+        if (doubtCapture.current !== capture) return
+        doubtCapture.current = null
+        setDoubtState('idle')
+        if (!chunks.length) {
+          setDoubtError('No audio captured. Tap Doubt Call to retry.')
+          return
+        }
+        const ext = mimeType.includes('webm') ? 'webm' : 'mp4'
+        const file = new File(chunks, `doubt.${ext}`, { type: mimeType })
+        busy.current = true
+        setPending('doubt')
+        const updated = await run(() => doubtCall(session.id, file))
+        if (updated) applySession(updated)
+        busy.current = false
+        setPending(null)
+      }
+      capture.stop = () => {
+        if (recorder.state === 'recording') recorder.stop()
+      }
+      recorder.start()
+      setDoubtSeconds(0)
+      setDoubtState('recording')
+      capture.timer = setInterval(() => setDoubtSeconds((s) => s + 1), 1000)
+      capture.limit = setTimeout(capture.stop, 15000)
+    } catch {
+      capture.release?.()
+      doubtCapture.current = null
+      setDoubtState('idle')
+      setDoubtError('Allow microphone access to ask your doubt.')
+    }
+  }
 
   // Buttons, keys and voice all end up here.
   async function handleCommand(command) {
@@ -257,21 +343,25 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
         </p>
       </div>
 
-      <Waveform active={speaking} />
+      <Waveform active={speaking || doubtState === 'recording'} />
       <p className="mb-4 mt-2 min-h-5 text-center text-sm text-neutral-300" role="status">
-        {pending === 'clarify' && 'Alerting dispatch'}
-        {helping && pending !== 'clarify' && 'Stop somewhere safe. Dispatch has been alerted.'}
-        {pending !== 'clarify' &&
+        {doubtState === 'recording' && 'Speak your doubt now, then tap Send Doubt…'}
+        {doubtState !== 'recording' && doubtError}
+        {doubtState !== 'recording' && !doubtError && pending === 'doubt' && 'Sending doubt to customer…'}
+        {doubtState !== 'recording' && !doubtError && pending === 'clarify' && 'Alerting dispatch'}
+        {doubtState !== 'recording' && !doubtError && helping && pending !== 'clarify' && 'Stop somewhere safe. Dispatch has been alerted.'}
+        {doubtState !== 'recording' && !doubtError &&
+          !pending &&
           notice === 'english' &&
           `No ${LANGUAGES[cue.language]} voice on this device, speaking English`}
-        {notice === 'retry' && 'Audio could not play. Tap Repeat to retry.'}
-        {pending !== 'clarify' && notice === 'silent' && 'This device cannot play speech'}
+        {doubtState !== 'recording' && !doubtError && notice === 'retry' && 'Audio could not play. Tap Repeat to retry.'}
+        {doubtState !== 'recording' && !doubtError && !pending && notice === 'silent' && 'This device cannot play speech'}
       </p>
 
       <div className="grid grid-cols-2 gap-3">
         <button
           type="button"
-          disabled={(isLast && !helping) || Boolean(pending)}
+          disabled={(isLast && !helping) || Boolean(pending) || doubtState === 'recording'}
           onClick={() => handleCommand('next')}
           className={`${button} bg-white text-black active:bg-neutral-300`}
         >
@@ -280,22 +370,46 @@ export default function RiderEarbudMode({ mode, session, run, applySession, goTo
         </button>
         <button
           type="button"
-          disabled={Boolean(pending)}
+          disabled={Boolean(pending) || doubtState === 'recording'}
           onClick={() => handleCommand('repeat')}
           className={`${button} bg-neutral-800 text-white active:bg-neutral-700`}
         >
           <RotateCcw size={20} />
           REPEAT
         </button>
-        <button
-          type="button"
-          disabled={helping || Boolean(pending)}
-          onClick={() => handleCommand('help')}
-          className={`${button} bg-neutral-800 text-white active:bg-neutral-700`}
-        >
-          <CircleHelp size={21} />
-          {helping ? 'HELP SENT' : 'NEED HELP'}
-        </button>
+        {canDoubtCall ? (
+          <button
+            type="button"
+            disabled={Boolean(pending)}
+            onClick={toggleDoubtRecording}
+            className={`${button} ${
+              doubtState === 'recording'
+                ? 'bg-red-600 text-white active:bg-red-700'
+                : 'bg-neutral-800 text-white active:bg-neutral-700'
+            }`}
+          >
+            <Mic size={21} />
+            {doubtState === 'recording' ? `SEND DOUBT · ${doubtSeconds}s` : 'DOUBT CALL'}
+          </button>
+        ) : driverPhone ? (
+          <a
+            href={`tel:${driverPhone}`}
+            className={`${button} flex flex-col items-center justify-center gap-1 bg-amber-500 text-black active:bg-amber-400`}
+          >
+            <PhoneCall size={21} />
+            CALL CUSTOMER
+          </a>
+        ) : (
+          <button
+            type="button"
+            disabled={helping || Boolean(pending)}
+            onClick={() => handleCommand('help')}
+            className={`${button} bg-neutral-800 text-white active:bg-neutral-700`}
+          >
+            <CircleHelp size={21} />
+            {helping ? 'HELP SENT' : 'NEED HELP'}
+          </button>
+        )}
         <button
           type="button"
           disabled={Boolean(pending)}

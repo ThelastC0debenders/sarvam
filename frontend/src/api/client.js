@@ -70,6 +70,11 @@ export const startNavigation = (id) => post(`/sessions/${id}/start`)
 export const nextCue = (id) => post(`/sessions/${id}/next`)
 export const repeatCue = (id) => post(`/sessions/${id}/repeat`)
 export const clarifyCue = (id) => post(`/sessions/${id}/clarify`)
+export function doubtCall(id, audio) {
+  const form = new FormData()
+  form.append('audio', audio, audio.name || 'doubt.webm')
+  return request(`/sessions/${id}/doubt-call`, { method: 'POST', body: form })
+}
 export const resumeNavigation = (id) => post(`/sessions/${id}/resume`)
 
 // Resolves to { command: 'next' | 'repeat' | 'help' | null }.

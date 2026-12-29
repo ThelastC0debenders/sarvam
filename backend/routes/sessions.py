@@ -217,6 +217,19 @@ async def clarify_cue(session_id: str) -> Any:
     return await orchestrator.request_clarification(session_id)
 
 
+@router.post("/sessions/{session_id}/doubt-call", response_model=SessionDetail, status_code=202)
+async def doubt_call(
+    session_id: str,
+    background: BackgroundTasks,
+    audio: Annotated[UploadFile, File()],
+) -> Any:
+    """Record a rider's spoken doubt and place one AI follow-up call to the customer."""
+    data, filename = await read_audio(audio)
+    session, prompt = await orchestrator.prepare_doubt_call(session_id, data, filename)
+    background.add_task(orchestrator.run_doubt_call, session, prompt)
+    return await orchestrator.broadcast(session_id)
+
+
 @router.post("/sessions/{session_id}/resume", response_model=SessionDetail)
 async def resume_navigation(session_id: str) -> Any:
     return await orchestrator.resume_navigation(session_id)
